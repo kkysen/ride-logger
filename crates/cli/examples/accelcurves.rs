@@ -189,6 +189,16 @@ const RUNS: &[Run] = &[
         true,
         false,
     ),
+    // No car number noted; the rider (2026-12-10): an R46 or an R68.
+    (
+        "20261123-144704",
+        4.65,
+        11.8,
+        "N or W south (car not noted)",
+        "R46 or R68",
+        false,
+        false,
+    ),
     (
         "20261123-144704",
         16.7,
