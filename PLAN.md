@@ -1416,8 +1416,23 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
     (Wikipedia); only the R188s went over motoring beyond GNSS noise (1.4 to 1.56 m/s^2 at 10 to 18 mph, 7 of 13
     departures). Car models: 6458, 6303, 1170 R142; 5546 R46 (the W; the rider's tag, correcting the app's: item 36); 8582 R160; 5078 R68A; 2718 R68;
     2387 R62A; the 7 R188. `subway_accel_limits` is the R188 fit with 15% margin, braking 3.0 mph/s.
-    Open: the CBTC stretches not ridden yet (southern L, lower Culver F) to tell CBTC from the R188;
-    check the R188 starts over the rated rate against the gyro-tracked accelerometer.
+    CBTC against car model (2026-12-10, `a30f99c`, `db5ce8a`): 11 more runs from the rides pulled 2026-12-10,
+    each flagged CBTC or not, with per-departure peaks and the time from 20 to 30 mph.
+    The L on the East New York el (Mon Nov 16, 2:57 pm) was car 8152, an R143, not an R160,
+    so no model has been ridden both on and off CBTC yet.
+    Braking: no difference, 0.6 to 0.9 m/s² at the 90th percentile to 35 mph everywhere.
+    Starts over rated (1.12 m/s²): the R188 on 12 of 22 departures (ten at 1.35 to 1.56), the R160A off CBTC
+    never over 1.25, the R211A on the A (off CBTC) 1.40 on one of 2: so the hard starts look like the car, not CBTC.
+    20 to 30 mph: a median 7.7 s on the R188 and on the R143's one leg, against 12.2 s off CBTC (R160A on the J 8.6 to 18.9 s):
+    possibly CBTC holding full power longer, on one non-R188 leg.
+    The JFK AirTrain (ART 200, Mon Nov 16, 10:35 am and 1:41 pm; fixes capped at 70 mph for it):
+    0 to 20 mph in 9 to 10 s, a hold near 30 mph, top 58 to 59 mph; speeding up 0.8 to 0.9 m/s² to 30 mph,
+    falling to about 0.4 by 55 mph, never over rated; braking gentler than any subway model, 0.55 at the 90th.
+    Open: to separate CBTC from car model, R160As on the L's East New York el, the lower Culver F (R160 on CBTC),
+    more R211A departures on the A's Liberty Av el (the C is underground throughout),
+    and R143 departures where the GNSS catches the start;
+    check the R188 and R211A starts over the rated rate against the gyro-tracked accelerometer
+    (no ready helper for forward acceleration in a gyro-tracked frame).
 29. Done, not on the phone (`9ad588a`): the NYCT feeds switched to GTFS-RT v2 (rider, 2026-11-08);
     v1 lacked the 2's reroute past a fire (Tue Oct 27, 10:04 pm, at 10:48 pm: express from 180 St to Gun Hill Rd). v2 is `nyct-v2%2Fgtfs...`, the same line groups,
     from the MTA's developer group post (for daylight saving time ending 2026-11-01; v1 retires in 2027).
