@@ -1216,6 +1216,17 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
     Still check whether the other passes with no feeds (14, several at 79 St at 15 to 42 mph) are stops missed.
     Houston St (Mon Oct 26, 11:36 am) should be a stop, the rider says;
     a false stop may be just before or after it, which may be what hid the Franklin St pass.
+    From the rides pulled 2026-12-10: "switched to J" (Mon Nov 16, 1:53 pm, at 1:58:39 pm);
+    "transfer to 4" (Mon Nov 16, 2:57 pm, at 3:29:07 pm) and "switched to 2" (at 3:33:14 pm);
+    "reverse transfer, at platform" (Mon Nov 23, 2:47 pm, at 2:59:21 pm);
+    "at 3 platform" (Mon Nov 16, 2:57 pm, at 3:19:34 pm) and "at 7 platform" (Fri Nov 27, 6:20 pm, at 6:50:34 pm), labels for the transfers' platforms.
+    Check the status showed each new line.
+    Three rides began already on a train, so the line must be right from the start:
+    "started on G already" (Fri Nov 27, 6:20 pm, at 6:20:45 pm), "already on B" (Fri Nov 27, 8:59 pm, at 8:59:51 pm),
+    and "already on A" (Sat Nov 28, 5:08 pm, at 5:08:57 pm).
+    While transferring on Mon Nov 16 (2:57 pm) the rider "paused a few times briefly to take pictures" (at 3:16:47 pm)
+    and "also paused for a bit after getting out of the L exit since I didn't know where to transfer to the 3" (at 3:18:00 pm):
+    pauses in the walk that must not read as a stop on a train or end the transfer.
 23. Done, not on the phone (`4affdf5`, `a27cacf`, `e1d4f91`): graph, map and replay (Mon Oct 26, 8:08 pm).
     The graph's time axis shows round 12-hour New York times, as many as fit (`clock_ticks`).
     The live map pins each tap where the rider was (`positions_at`), underground once its leg is drawn.
@@ -1470,9 +1481,11 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
     station there (10:26 to 10:45 pm), so no likely hold.
 31. Stops on the 5 above ground not counted, or at least no dwell time shown and not 0 mph
     (Tue Oct 27, 10:04 pm, at 10:29 and 10:32 pm).
+    Another: "stop detection while elevated should also use gnss" (Mon Nov 16, 1:53 pm, at 2:34:30 pm); see item 53.
 32. Transfer held wrongly: "false resumption of transfer" once the train moved south from Woodlawn
     (Tue Oct 27, 10:04 pm, at 11:15 pm); the D from 161 St to 155 St marked transfer the whole way,
     then 55 mph as soon as it moved (11:36 pm; the jump is item 18's).
+    Again: "still says transfer even though I'm at the next station on the 3 now" (Mon Nov 16, 2:57 pm, at 3:22:24 pm).
 33. Walking speed wrong: "walking 55 mph" (Mon Oct 26, 8:08 pm, at 8:41 pm);
     6.7 mph walking at a normal pace with GNSS Doppler (Tue Oct 27, 5:23 pm, at 5:33 pm).
     Live done, not on the phone (2026-11-08, replayed with `skip_still`): both were walking off a train underground.
@@ -1553,11 +1566,14 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
     on the next 4 (Mon Nov 2, 6:31 pm) none from 125 St south, in other apps too, after restarting the phone
     and moving to the next car, until Brooklyn Bridge-City Hall (6:38 pm).
     So the cell can be gone for a whole run; the station must come from the rest then.
+    Again (Mon Nov 16, 2:57 pm): "missed cell stations on 4 express from Utica to Franklin" (at 3:32:25 pm)
+    and "missing cell still at Brooklyn museum" (on the 2, at 3:35:01 pm).
 36. Wrong car number shown (Tue Nov 3, 6:01 pm, at 6:14 pm): the app's car number was wrong;
     the rider's tags are right: 5546 on the W (6:04 pm) and 5048 on the Q (6:19 pm).
     Why (checked 2026-11-08): the app shows the car beacon's ID as "car" (`Status::car`, `MainActivity.kt`),
     not the car's number: at 6:14 pm it was `9a72` (39538), and it went between that and `9776` over the ride.
     Left: show the car's number, from the rider's tags tying beacons to cars, or not call the ID a car.
+    Also the car's model: "R142 2 train, not R62" (Mon Nov 16, 2:57 pm, at 3:34:39 pm): the app said R62 on a 2 that was an R142 (car 6638).
 37. Lines from service patterns, from notes (Sun Nov 8, 2:40 pm, at 2:52 pm): it was the A,
     "since it's running local this weekend, not B/C; also B never runs weekends".
     Rule out lines not running then (the B on weekends and late nights) and use the feeds' or the schedule's local/express runs.
@@ -1744,6 +1760,7 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
     a moment before motion; it could help item 27's missed departures (likely stops held the whole next leg).
 46. Wrong chime family (Sat Nov 14, 7:01 pm, at 7:03:07 pm): "R160", "not smee chime", on car 9047 (last car).
     The app called it the SMEE chime on an R160 (item 24's open N, Q, R, W fleets and noisy classifier). A label for item 24.
+    Again: "smee chime wrong, On J" (Mon Nov 16, 1:53 pm, at 2:04:56 pm), another label for item 24.
 47. Station cells gone, "also in other apps" (Sat Nov 14, 7:01 pm, at 7:27:58 pm): another whole stretch with no cell, as item 35;
     the station must come from the rest then.
 48. Change to the D (Sat Nov 14, 7:01 pm, at 7:31:07 pm): "switched to D" (tagged alighted 7:30:38 pm, boarded 7:30:45 pm, car 3925, last car),
@@ -1808,6 +1825,38 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
     and `train_line.py` compares GTFS times in the schedule's zone with `ride.agency_ms`; none is obsolete, all are kept.
     The `ACTION_TIMEZONE_CHANGED` receiver is untested on the phone.
     On the phone in 0.1.26 (installed 2026-11-15, 1:02 pm, from `aba369f`).
+52. Live speed wrong, from notes on the rides pulled 2026-12-10 (the jumps are item 18's and 43's):
+    - Jumps to 53 to 55 mph at a departure: "immediately after starting on the E after a long stop, it said < 55 mph. that's impossible"
+      (Mon Nov 16, 1:53 pm, at 1:56:44 pm);
+      "jumped to 53 mph immediately after the train started moving. again, I had waited in the station for a few minutes before the train arrived,
+      just like the other time" (Mon Nov 16, 2:57 pm, at 3:01:52 pm);
+      "going maybe 10 mph but it says 53 mph" (Sun Nov 15, 2:08 pm, at 2:17:51 pm, on the 1 through 79 St downtown on the express track).
+      The first two follow a long wait (a few minutes) in the station: check what the estimator holds across the wait
+      (the bias, the hold) and why the start reads the bound.
+    - Too slow against the train's own speedometer: "16-20 mph per gnss but train speedometer says 24-25 mph very consistent"
+      (Fri Nov 27, 8:59 pm, at 9:09:27 pm, on the B). Check the fixes' speeds and the fused speed there.
+    - Labels of true speed on the same B ride: "at 49 mph between stations, very steady" (at 9:02:22 pm)
+      and "entered station at 40 mph" (at 9:02:38 pm); compare with the app's speed.
+53. Stopped while moving, and the GNSS ignored, from notes on the rides pulled 2026-12-10:
+    "says stopped while gnss shows non trivial movement (eg 13 mph on subway)" (Mon Nov 23, 2:47 pm, at 3:15:51 pm);
+    "stop detection while elevated should also use gnss" (Mon Nov 16, 1:53 pm, at 2:34:30 pm, on the J).
+    Fresh plausible GNSS should end a stop (memory: GNSS beats the IMU); find why the stop held at 13 mph.
+54. GNSS gone or wrong on the 4 and 2 (Mon Nov 16, 2:57 pm): "need to figure out why gps got fucked after crown heights Utica" (at 3:35:42 pm);
+    "other app put gps back at Wilson on the L" (at 3:35:18 pm, so another app had a fix there when ours did not);
+    "now it's at Chauncey J" (at 3:36:47 pm, the app's position was back at Chauncey St on the J).
+    Find where our fixes stop and resume (the GNSS stream, the receiver, the fix filter), and whether our filter rejected good fixes.
+55. Mid-tunnel stops missed or late, from the 1 on Sun Nov 15, 2:08 pm:
+    "stopped very briefly in the tunnel about 20-30 s ago" (at 2:12:53 pm);
+    "stopped in the tunnel a few seconds earlier than my tap" (at 2:18:30 pm);
+    "did not detect mid tunnel stop, says 20 mph" (at 2:19:01 pm).
+    A stop in a tunnel with no station: the lurch and the live speed should show it; also check the time of the tap against the lurch.
+    Also "east end of 5 Av, sloped platform" (at 2:39:19 pm): a sloped platform tilts the gravity estimate while stopped; check the speed and the stop there.
+56. Tap and walk labels, from notes on the rides pulled 2026-12-10:
+    "I flipped doors opening and train stopped" (Mon Nov 16, 2:57 pm, at 3:02:32 pm): the two taps are in the wrong order, so the tapped stop starts late
+    (use the lurch and the door sound, not the order);
+    "alighted should be adjusted to a second after the doors opening" (at 3:15:29 pm): snap the "alighted" tap to 1 s after the opening heard;
+    "walking within open gangway G" (Fri Nov 27, 6:20 pm, at 6:21:05 pm): the rider walks between cars of an open gangway train
+    (cars 4051 to 4054), which must read as walking on the train, not a walk off or a stop.
 
 ## Future: flights
 - Same logger, in airplane mode: GNSS is receive-only and usually keeps working; needs a window seat, expect weak signal and gaps.
