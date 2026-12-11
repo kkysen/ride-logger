@@ -46,6 +46,12 @@ Recordings themselves survive an uninstall (they live in shared storage), but th
 2. Phone: Developer options > Wireless debugging: turn on, then "Pair device with pairing code".
 3. Here: `adb pair <ip>:<pairing port>` and enter the code.
 4. Here: `adb connect <ip>:<port>` (the port on the main Wireless debugging screen, not the pairing one).
+
+   Or pair with a QR code instead of steps 2-4:
+   `just adb-qr` writes `data/work/adb-pair-qr.png`; scan it with "Pair device with QR code" and leave that dialog open;
+   then `just adb-qr-pair <ip>`.
+   Under WSL `adb` never sees the phone over mDNS, so this port-scans the phone for the pairing port,
+   pairs, and connects to the other open port.
 5. `just install`.
 6. In the app: grant all-files access, location (precise), notifications, phone, and nearby devices (WiFi),
    then tap "Allow location all the time" and pick "Allow all the time".

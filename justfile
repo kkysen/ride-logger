@@ -67,6 +67,15 @@ pull:
     mkdir -p data
     adb pull /sdcard/RideLogger/sessions data/
 
+# Write a wireless-debugging pairing QR code (with a fresh code) to `data/work/adb-pair-qr.png`.
+adb-qr:
+    scripts/adb-qr-pair.py --qr data/work/adb-pair-qr.png
+
+# After scanning `just adb-qr`'s code on the phone: find the pairing port by port scan (no mDNS under WSL), pair, and connect.
+adb-qr-pair ip="192.168.1.161":
+    just adb-server
+    scripts/adb-qr-pair.py --ip {{ip}}
+
 summary session:
     cargo run -q --bin ride -- summary {{session}}
 
