@@ -20,6 +20,10 @@ const ACCURACY_M: f32 = 25.0;
 const SPEED_ACCURACY_MPS: f32 = 1.5;
 /// Over this (m/s, 55 mph) is a bad fix: no NYC subway train goes faster.
 const MAX_MPS: f64 = 55.0 * MPH;
+/// The JFK AirTrain's car model label; its top speed is about 60 mph, so its fixes are capped at `MAX_AIRTRAIN_MPS`.
+const AIRTRAIN: &str = "AirTrain (ART 200)";
+/// Over this (m/s, 70 mph) is a bad fix on the AirTrain.
+const MAX_AIRTRAIN_MPS: f64 = 70.0 * MPH;
 /// Over this (m/s²) either way is a bad fix: past every model's emergency rate (3.2 mph/s, 1.43 m/s²) with margin.
 const MAX_MPS2: f64 = 2.0;
 /// A change in speed faster than this (m/s²) between consecutive fixes is a fault's edge.
@@ -230,6 +234,24 @@ const RUNS: &[Run] = &[
         false,
         false,
     ),
+    (
+        "20261116-103557",
+        2.9,
+        8.0,
+        "AirTrain",
+        AIRTRAIN,
+        true,
+        false,
+    ),
+    (
+        "20261116-134144",
+        0.0,
+        5.2,
+        "AirTrain",
+        AIRTRAIN,
+        true,
+        false,
+    ),
 ];
 
 #[derive(Default)]
@@ -376,7 +398,12 @@ fn main() -> anyhow::Result<()> {
                     .speed_accuracy_meters_per_second
                     .unwrap_or(SPEED_ACCURACY_MPS) as f64;
                 let v = f.speed_meters_per_second? as f64;
-                (v <= MAX_MPS).then_some((
+                (v <= if model == AIRTRAIN {
+                    MAX_AIRTRAIN_MPS
+                } else {
+                    MAX_MPS
+                })
+                .then_some((
                     secs(f.elapsed_realtime_ns),
                     v,
                     sigma,
