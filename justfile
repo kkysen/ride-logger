@@ -67,6 +67,10 @@ pull:
     mkdir -p data
     adb pull /sdcard/RideLogger/sessions data/
 
+# Copy only the sessions `data/sessions/` doesn't have, and check their md5s against the phone.
+pull-new:
+    scripts/pull-new-sessions.sh
+
 # Write a wireless-debugging pairing QR code (with a fresh code) to `data/work/adb-pair-qr.png`.
 adb-qr:
     scripts/adb-qr-pair.py --qr data/work/adb-pair-qr.png
