@@ -42,8 +42,8 @@ object LiveTrack {
         val accelMps2: Double? get() = smoothedAccelMps2 ?: fusedAccelMps2
     }
 
-    private val _points = MutableStateFlow<List<Point>>(emptyList())
-    val points: StateFlow<List<Point>> = _points
+    private val _points = MutableStateFlow(PagedList.empty<Point>())
+    val points: StateFlow<PagedList<Point>> = _points
 
     /**
      * The path underground: each leg between stations placed along the subway track, from Rust
@@ -57,7 +57,7 @@ object LiveTrack {
 
     @Synchronized
     fun reset() {
-        _points.value = emptyList()
+        _points.value = PagedList.empty()
         legs = emptyList()
         _underground.value = emptyList()
     }
@@ -119,17 +119,15 @@ object LiveTrack {
         val byTime = smoothed.associateBy { it.elapsedRealtimeNs }
         val points = _points.value
         val first = smoothed.minOf { it.elapsedRealtimeNs }
-        val from = points.binarySearch { it.elapsedRealtimeNs.compareTo(first) }.let { if (it < 0) -it - 1 else it }
-        var updated: ArrayList<Point>? = null
-        for (i in from until points.size) {
-            val p = points[i]
-            val s = byTime[p.elapsedRealtimeNs] ?: continue
-            if (s.speedMps != p.smoothedSpeedMps || s.accelMps2 != p.smoothedAccelMps2) {
-                val u = updated ?: ArrayList(points).also { updated = it }
-                u[i] = p.copy(smoothedSpeedMps = s.speedMps, smoothedAccelMps2 = s.accelMps2)
-            }
+        val from = points.firstIndexAtOrAfter(first) { it.elapsedRealtimeNs }
+        val recent = points.subList(from, points.size)
+        val updated = recent.map { p ->
+            val s = byTime[p.elapsedRealtimeNs]
+            if (s == null || (s.speedMps == p.smoothedSpeedMps && s.accelMps2 == p.smoothedAccelMps2)) p
+            else p.copy(smoothedSpeedMps = s.speedMps, smoothedAccelMps2 = s.accelMps2)
         }
-        updated?.let { _points.value = it }
+        val same = updated.indices.firstOrNull { updated[it] !== recent[it] } ?: return
+        _points.value = points.replacingFrom(from + same, updated.subList(same, updated.size))
     }
 
     @Synchronized

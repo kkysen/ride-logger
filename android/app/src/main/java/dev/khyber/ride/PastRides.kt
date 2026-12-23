@@ -252,7 +252,7 @@ fun PastRideScreen(id: String, onBack: () -> Unit) {
         SpeedGraphScreen(samples, r.stops, r.timeline, pastClockOffsetMs = r.clockOffsetMs, shownClock, onBack, toggle, taps = shownTaps)
     } else {
         val fixes = remember(r) {
-            r.track.map {
+            PagedList.of(r.track.map {
                 LiveTrack.Point(
                     it.elapsedRealtimeNs, it.timeMs, it.lat, it.lon,
                     fusedSpeedMps = null,
@@ -263,12 +263,12 @@ fun PastRideScreen(id: String, onBack: () -> Unit) {
                     smoothedSpeedMps = it.speedMps,
                     smoothedAccelMps2 = it.accelMps2,
                 )
-            }
+            })
         }
         // The fused path (Rust's `Replay::map_path`, joined to the subway track underground), with the GPS fixes
         // over it; a ride with no fused path shows its fixes alone.
         val points = remember(r) {
-            r.positions.map {
+            PagedList.of(r.positions.map {
                 LiveTrack.Point(
                     it.elapsedRealtimeNs, r.clockOffsetMs + it.elapsedRealtimeNs / 1_000_000, it.lat, it.lon,
                     fusedSpeedMps = null,
@@ -279,7 +279,7 @@ fun PastRideScreen(id: String, onBack: () -> Unit) {
                     smoothedSpeedMps = it.speedMps,
                     smoothedAccelMps2 = it.accelMps2,
                 )
-            }
+            })
         }
         // On the fused path, or the fixes if there's none; from Rust (`positions_at`), once per ride.
         val placed = remember(r, taps) {

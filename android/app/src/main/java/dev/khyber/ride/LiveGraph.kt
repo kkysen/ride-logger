@@ -125,7 +125,10 @@ fun SpeedGraphScreen(
         // Kept in the window; at its end, the view follows now.
         val endNs = windowEndNs - backNs.coerceIn(0L, windowSpanNs - spanNs)
         val startNs = endNs - spanNs
-        val shown = samples.filter { it.elapsedRealtimeNs in startNs..endNs }
+        val shown = samples.subList(
+            samples.firstIndexAtOrAfter(startNs) { it.elapsedRealtimeNs },
+            samples.firstIndexAtOrAfter(endNs + 1) { it.elapsedRealtimeNs },
+        )
         val shownStops = stops.filter { (it.departedNs ?: it.leftNs ?: nowNs) >= startNs && it.stoppedNs <= endNs }
         val shownTaps = taps.filter { it.ns in startNs..endNs }
         // The gestures outlive each frame's range (now moves on), so they read the latest one.
@@ -157,11 +160,11 @@ fun SpeedGraphScreen(
         }
         Text("Speed (${Units.speedUnit})", color = speedColor)
         Canvas(Modifier.fillMaxWidth().weight(1f).then(gestures)) {
-            plot(text, ink, speedColor, shown.map { it.elapsedRealtimeNs to Units.speed(it.speedMps) }, startNs, endNs, shownStops, shownTaps, nowNs, zeroBased = true, labels = true)
+            plot(text, ink, speedColor, shown, { Units.speed(it.speedMps) }, startNs, endNs, shownStops, shownTaps, nowNs, zeroBased = true, labels = true)
         }
         Text("Acceleration (${Units.accelUnit}), negative is braking", color = accelColor)
         Canvas(Modifier.fillMaxWidth().weight(1f).then(gestures)) {
-            plot(text, ink, accelColor, shown.map { it.elapsedRealtimeNs to Units.accel(it.accelMps2) }, startNs, endNs, shownStops, shownTaps, nowNs, zeroBased = false, labels = false)
+            plot(text, ink, accelColor, shown, { Units.accel(it.accelMps2) }, startNs, endNs, shownStops, shownTaps, nowNs, zeroBased = false, labels = false)
         }
         Canvas(Modifier.fillMaxWidth().height(20.dp).then(gestures)) {
             timeAxis(text, ink, clock, clockOffsetMs, startNs, endNs)
@@ -177,7 +180,8 @@ private fun DrawScope.plot(
     text: TextMeasurer,
     ink: Color,
     color: Color,
-    points: List<Pair<Long, Double>>,
+    samples: List<LiveSeries.Sample>,
+    value: (LiveSeries.Sample) -> Double,
     startNs: Long,
     endNs: Long,
     stops: List<LiveStop>,
@@ -186,13 +190,15 @@ private fun DrawScope.plot(
     zeroBased: Boolean,
     labels: Boolean,
 ) {
-    if (points.isEmpty()) return
+    if (samples.isEmpty()) return
     val labelStyle = TextStyle(color = ink, fontSize = 11.sp)
     val left = 36.dp.toPx()
     // Room for a label: a name on two lines, then the dwell and the doors on a line each.
     val top = (if (labels) 58 else 4).dp.toPx()
     val w = size.width - left
     val h = size.height - top
+    // At most a low and a high point per pixel across, however long the ride: more can't be seen, but cost to draw.
+    val points = envelope(samples, value, startNs, endNs, w.toInt())
     var lo = points.minOf { it.second }
     var hi = points.maxOf { it.second }
     if (zeroBased) lo = 0.0 else {
@@ -274,6 +280,45 @@ private fun DrawScope.plot(
         if (i == 0) path.moveTo(x(t), y(v)) else path.lineTo(x(t), y(v))
     }
     drawPath(path, color, style = Stroke(width = 2.dp.toPx()))
+}
+
+/**
+ * [samples]' times and values for a graph [columns] wide: all of them if they're few,
+ * else each column's lowest and highest, in time order.
+ */
+internal fun envelope(
+    samples: List<LiveSeries.Sample>,
+    value: (LiveSeries.Sample) -> Double,
+    startNs: Long,
+    endNs: Long,
+    columns: Int,
+): List<Pair<Long, Double>> {
+    if (columns < 1 || samples.size <= 2 * columns) return samples.map { it.elapsedRealtimeNs to value(it) }
+    val out = ArrayList<Pair<Long, Double>>(2 * columns + 2)
+    var column = -1L
+    var low = 0L to 0.0
+    var high = low
+    fun close() {
+        if (column < 0) return
+        val (first, second) = if (low.first <= high.first) low to high else high to low
+        out.add(first)
+        if (second != first) out.add(second)
+    }
+    for (s in samples) {
+        val c = ((s.elapsedRealtimeNs - startNs).toDouble() / max(1L, endNs - startNs) * columns).toLong()
+        val p = s.elapsedRealtimeNs to value(s)
+        if (c != column) {
+            close()
+            column = c
+            low = p
+            high = p
+        } else {
+            if (p.second < low.second) low = p
+            if (p.second > high.second) high = p
+        }
+    }
+    close()
+    return out
 }
 
 /**

@@ -75,7 +75,7 @@ fun LiveMapScreen(onBack: () -> Unit) {
             val pending = taps.filter { found[it.ns]?.first != it && newestNs != null && newestNs - it.ns < GIVE_UP_PLACING_NS }
             if (pending.isNotEmpty()) {
                 val fromNs = pending.minOf { it.ns } - GIVE_UP_PLACING_NS
-                val recent = points.subList(points.firstIndexAtOrAfter(fromNs), points.size) +
+                val recent = points.subList(points.firstIndexAtOrAfter(fromNs) { it.elapsedRealtimeNs }, points.size) +
                     underground.filter { (it.lastOrNull()?.elapsedRealtimeNs ?: Long.MIN_VALUE) >= fromNs }.flatten()
                 placeTaps(pending, recent.sortedBy { it.elapsedRealtimeNs }).forEach { found[it.first.ns] = it }
             }
@@ -97,7 +97,7 @@ fun LiveMapScreen(onBack: () -> Unit) {
  */
 @Composable
 fun TrackMapScreen(
-    points: List<LiveTrack.Point>,
+    points: PagedList<LiveTrack.Point>,
     live: Boolean,
     clock: RideClock,
     onBack: () -> Unit,
@@ -112,8 +112,9 @@ fun TrackMapScreen(
     var chosenScale by rememberSaveable { mutableStateOf<SpeedScale?>(null) }
     var colorByAccel by rememberSaveable { mutableStateOf(false) }
     // Scales and colors come from Rust (`crates/fusion/src/speed_colors.rs`), the same as `ride map`.
+    val topSpeed = remember { PagedList.Max<LiveTrack.Point> { it.speedMps } }
     val scale = try {
-        ScaleInfo(chosenScale ?: speedScaleForTopSpeed(points.mapNotNull { it.speedMps }.maxOrNull()))
+        ScaleInfo(chosenScale ?: speedScaleForTopSpeed(topSpeed.of(points)))
     } catch (e: Throwable) {
         Log.e("RideLogger", "speed scales failed", e)
         Column(Modifier.safeDrawingPadding().padding(16.dp)) {
@@ -203,17 +204,6 @@ fun TrackMapScreen(
 /** How long after a tap (ns) the live map stops trying to place it: by then its leg would have been drawn. */
 private const val GIVE_UP_PLACING_NS = 30 * 60_000_000_000L
 
-/** The first point at or after `ns`, by binary search (points are in time order), or the size if none. */
-private fun List<LiveTrack.Point>.firstIndexAtOrAfter(ns: Long): Int {
-    var lo = 0
-    var hi = size
-    while (lo < hi) {
-        val mid = (lo + hi) ushr 1
-        if (this[mid].elapsedRealtimeNs < ns) lo = mid + 1 else hi = mid
-    }
-    return lo
-}
-
 /** Whether a point is in the middle 60% of the visible map, both ways. */
 private fun nearCenter(view: MapView, p: LiveTrack.Point): Boolean {
     val box = view.boundingBox
@@ -286,6 +276,13 @@ private fun newMapView(
     return map
 }
 
+/**
+ * The most points in one line of the path: a longer stretch carries on in another line from the same point.
+ * A line that changes is projected and drawn anew from all its points, so one line for a whole ride above ground
+ * would cost more with each fix.
+ */
+private const val LINE_POINTS = 256
+
 /** The path's overlays, extended as fixes arrive instead of rebuilt. */
 private class TrackOverlays {
     val gaps = FolderOverlay()
@@ -294,7 +291,7 @@ private class TrackOverlays {
     /** The GPS fixes alone, one thin line per segment, when the path is the fused one. */
     val gps = FolderOverlay()
     private var gpsDrawn = emptyList<LiveTrack.Point>()
-    private var drawn = emptyList<LiveTrack.Point>()
+    private var drawn = PagedList.empty<LiveTrack.Point>()
     /** After each drawn point: how many overlays there were, and how many points the open lines had. */
     private data class Mark(val gaps: Int, val casings: Int, val colored: Int, val casingPoints: Int, val linePoints: Int, val lineColor: Int)
     private val marks = ArrayList<Mark>()
@@ -304,7 +301,7 @@ private class TrackOverlays {
     private var line: Polyline? = null
     private var lineColor = 0
 
-    fun sync(points: List<LiveTrack.Point>, scale: SpeedScale, byAccel: Boolean) {
+    fun sync(points: PagedList<LiveTrack.Point>, scale: SpeedScale, byAccel: Boolean) {
         // A faster top speed moved the ride to a wider scale, or switching between speed and acceleration:
         // start over. Otherwise the path is redrawn from the first point that changed (smoothing changes only the
         // last few minutes' speeds; a new recording changes the first), and new points are added.
@@ -313,9 +310,7 @@ private class TrackOverlays {
             this.byAccel = byAccel
             truncate(0)
         }
-        var same = 0
-        val n = minOf(points.size, drawn.size)
-        while (same < n && points[same] == drawn[same]) same++
+        val same = points.commonPrefix(drawn)
         if (same < drawn.size) truncate(same)
         for (i in drawn.size until points.size) {
             add(points.getOrNull(i - 1), points[i])
@@ -369,7 +364,7 @@ private class TrackOverlays {
         if (m == null) {
             listOf(gaps, casings, colored).forEach { it.items.clear() }
             marks.clear()
-            drawn = emptyList()
+            drawn = PagedList.empty()
             casing = null
             line = null
             return
@@ -380,12 +375,14 @@ private class TrackOverlays {
         gaps.keep(m.gaps)
         casings.keep(m.casings)
         colored.keep(m.colored)
-        casing = (casings.items.lastOrNull() as Polyline?)?.also { it.setPoints(it.actualPoints.take(m.casingPoints)) }
-        line = if (m.linePoints == 0) null else (colored.items.lastOrNull() as Polyline?)?.also { it.setPoints(it.actualPoints.take(m.linePoints)) }
+        casing = casings.items.lastOrNull() as Polyline?
+        casing?.keepPoints(m.casingPoints)
+        line = if (m.linePoints == 0) null else colored.items.lastOrNull() as Polyline?
+        line?.keepPoints(m.linePoints)
         lineColor = m.lineColor
         while (marks.size > n) marks.removeAt(marks.size - 1)
         // A path drawn by legs keeps no flat copy (see [syncLegs]).
-        drawn = drawn.subList(0, minOf(n, drawn.size))
+        drawn = drawn.replacingFrom(minOf(n, drawn.size), emptyList())
     }
 
     private fun add(prev: LiveTrack.Point?, p: LiveTrack.Point) {
@@ -401,14 +398,22 @@ private class TrackOverlays {
             line = null
             return
         }
-        casing?.addPoint(geo)
+        val covered = casing
+        if (covered != null && covered.actualPoints.size < LINE_POINTS) {
+            covered.addPoint(geo)
+        } else {
+            casing = polyline(Color.WHITE, 16f).also {
+                it.setPoints(listOf(GeoPoint(prev.lat, prev.lon), geo))
+                casings.add(it)
+            }
+        }
         val color = if (byAccel) {
             accelEdgeColorArgb(prev.accelMps2, p.accelMps2).toInt()
         } else {
             speedEdgeColorArgb(scale!!, prev.speedMps, p.speedMps).toInt()
         }
         val current = line
-        if (current != null && color == lineColor) {
+        if (current != null && color == lineColor && current.actualPoints.size < LINE_POINTS) {
             current.addPoint(geo)
         } else {
             line = polyline(color, 9f).also {
@@ -417,6 +422,10 @@ private class TrackOverlays {
             }
             lineColor = color
         }
+    }
+
+    private fun Polyline.keepPoints(n: Int) {
+        if (actualPoints.size > n) setPoints(actualPoints.take(n))
     }
 
     private fun polyline(color: Int, width: Float) = Polyline().apply {

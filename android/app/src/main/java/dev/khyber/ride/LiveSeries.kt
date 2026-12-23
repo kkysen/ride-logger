@@ -1,6 +1,5 @@
 package dev.khyber.ride
 
-import java.util.TreeMap
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import uniffi.ride_ffi.LiveStop
@@ -20,11 +19,13 @@ object LiveSeries {
     /** At most one live sample this often; smoothed ones come about once a second anyway. */
     private const val LIVE_EVERY_NS = 1_000_000_000L
 
-    private val smoothed = TreeMap<Long, Sample>()
-    private val live = TreeMap<Long, Sample>()
+    /** How many of [samples] are smoothed; the rest are live ones after them. */
+    private var smoothed = 0
+    private var lastLiveNs: Long? = null
 
-    private val _samples = MutableStateFlow<List<Sample>>(emptyList())
-    val samples: StateFlow<List<Sample>> = _samples
+    /** In time order: the smoothed values up to the latest one, then the live ones after it. */
+    private val _samples = MutableStateFlow(PagedList.empty<Sample>())
+    val samples: StateFlow<PagedList<Sample>> = _samples
     private val stopsCopy = SettledList<LiveStop>()
     private val timelineCopy = SettledList<TimelineSegment>()
     private val _stops = MutableStateFlow<List<LiveStop>>(emptyList())
@@ -34,28 +35,42 @@ object LiveSeries {
 
     @Synchronized
     fun reset() {
-        smoothed.clear()
-        live.clear()
+        smoothed = 0
+        lastLiveNs = null
         stopsCopy.clear()
         timelineCopy.clear()
-        _samples.value = emptyList()
+        _samples.value = PagedList.empty()
         _stops.value = emptyList()
         _timeline.value = emptyList()
     }
 
     @Synchronized
     fun addLive(elapsedRealtimeNs: Long, speedMps: Double, accelMps2: Double) {
-        val last = live.lastEntry()
-        if (last != null && elapsedRealtimeNs - last.key < LIVE_EVERY_NS) return
-        live[elapsedRealtimeNs] = Sample(elapsedRealtimeNs, speedMps, accelMps2)
-        publish()
+        if (lastLiveNs?.let { elapsedRealtimeNs - it < LIVE_EVERY_NS } == true) return
+        lastLiveNs = elapsedRealtimeNs
+        val samples = _samples.value
+        if (samples.isNotEmpty() && elapsedRealtimeNs <= samples.last().elapsedRealtimeNs) return
+        _samples.value = samples + Sample(elapsedRealtimeNs, speedMps, accelMps2)
     }
 
+    /** Puts in smoothed [values], in time order, replacing any at the same times; costs only the ride since the first. */
     @Synchronized
     fun applySmoothed(values: List<SmoothedSpeed>) {
         if (values.isEmpty()) return
-        for (v in values) smoothed[v.elapsedRealtimeNs] = Sample(v.elapsedRealtimeNs, v.speedMps, v.accelMps2)
-        publish()
+        val samples = _samples.value
+        val from = samples.subList(0, smoothed).firstIndexAtOrAfter(values.first().elapsedRealtimeNs) { it.elapsedRealtimeNs }
+        val tail = ArrayList<Sample>(values.size + samples.size - from)
+        var i = from
+        for (v in values) {
+            while (i < smoothed && samples[i].elapsedRealtimeNs < v.elapsedRealtimeNs) tail.add(samples[i++])
+            if (i < smoothed && samples[i].elapsedRealtimeNs == v.elapsedRealtimeNs) i++
+            tail.add(Sample(v.elapsedRealtimeNs, v.speedMps, v.accelMps2))
+        }
+        while (i < smoothed) tail.add(samples[i++])
+        smoothed = from + tail.size
+        while (i < samples.size && samples[i].elapsedRealtimeNs <= tail.last().elapsedRealtimeNs) i++
+        while (i < samples.size) tail.add(samples[i++])
+        _samples.value = samples.replacingFrom(from, tail)
     }
 
     /** How many stops are settled in the copy here: what to ask `Fusion.stopsSince` from. */
@@ -74,12 +89,5 @@ object LiveSeries {
     @Synchronized
     fun applyTimeline(d: TimelineDelta) {
         if (timelineCopy.apply(d.from, d.settled, d.items)) _timeline.value = timelineCopy.snapshot()
-    }
-
-    /** Smoothed values up to the latest one, then live ones after it. */
-    private fun publish() {
-        val end = smoothed.lastEntry()?.key
-        val tail = if (end == null) live.values else live.tailMap(end, false).values
-        _samples.value = smoothed.values + tail
     }
 }
