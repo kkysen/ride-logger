@@ -3371,6 +3371,17 @@ impl Fusion {
         self.frozen.iter().chain(&self.recent).copied().collect()
     }
 
+    /// The smoothed speeds after the first `settled`, which never change again, and how many are settled now:
+    /// what a caller's copy with `settled` of them needs, however long the ride.
+    pub fn smoothed_since(&self, settled: usize) -> (usize, Vec<SmoothedSpeed>) {
+        if self.window_ns.is_none() {
+            return (0, self.smooth_window());
+        }
+        let from = settled.min(self.frozen.len());
+        let values = self.frozen[from..].iter().chain(&self.recent).copied();
+        (self.frozen.len(), values.collect())
+    }
+
     /// The window's latest smoothing, which the live map recolors its recent path with.
     pub fn recent_smoothed(&self) -> Vec<SmoothedSpeed> {
         if self.window_ns.is_none() {

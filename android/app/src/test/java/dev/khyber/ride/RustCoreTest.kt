@@ -30,7 +30,7 @@ class RustCoreTest {
             val e = f.estimate(4_000_000_000L)
             assertEquals(10.0, e.speedMps, 0.1)
             assertTrue(Sensor.GNSS_DOPPLER in e.sensors)
-            assertTrue(f.smoothed().isNotEmpty())
+            assertTrue(f.smoothedChanges().isNotEmpty())
             assertEquals(0uL, f.gnssStats().epochsSolved)
         }
     }

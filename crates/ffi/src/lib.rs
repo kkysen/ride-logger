@@ -257,14 +257,49 @@ pub struct GnssStats {
 
 /// [`ride_fusion::fusion::Fusion`], callable from any thread: the live speed, from the same code offline replays.
 #[derive(uniffi::Object)]
-pub struct Fusion(Mutex<ride_fusion::fusion::Fusion>);
+pub struct Fusion {
+    fusion: Mutex<ride_fusion::fusion::Fusion>,
+    smoothed: Mutex<SentSmoothed>,
+}
+
+/// The smoothed speeds [`Fusion::smoothed_changes`] has given: how many are settled, and the ones after those.
+#[derive(Default)]
+struct SentSmoothed {
+    settled: usize,
+    rest: Vec<ride_fusion::fusion::SmoothedSpeed>,
+}
+
+impl SentSmoothed {
+    /// The values from the first that isn't as already given.
+    fn changes(
+        &mut self,
+        settled: usize,
+        mut values: Vec<ride_fusion::fusion::SmoothedSpeed>,
+    ) -> Vec<ride_fusion::fusion::SmoothedSpeed> {
+        let same = values
+            .iter()
+            .zip(&self.rest)
+            .take_while(|(a, b)| a == b)
+            .count();
+        let changed = values[same..].to_vec();
+        values.drain(..settled.saturating_sub(self.settled).min(values.len()));
+        *self = SentSmoothed {
+            settled,
+            rest: values,
+        };
+        changed
+    }
+}
 
 #[uniffi::export]
 impl Fusion {
     /// Smooths the last 10 minutes of input every second, as offline replay does.
     #[uniffi::constructor]
     pub fn new() -> Arc<Self> {
-        Arc::new(Self(Mutex::new(ride_fusion::fusion::Fusion::new())))
+        Arc::new(Self {
+            fusion: Mutex::new(ride_fusion::fusion::Fusion::new()),
+            smoothed: Mutex::default(),
+        })
     }
 
     /// A batch of Android sensor samples as delivered (`Sensor.getType()`, each `SensorEvent.timestamp`, and their
@@ -528,11 +563,13 @@ impl Fusion {
         }
     }
 
-    /// The window's latest smoothed speeds (forward and backward passes combined), re-run every
-    /// [`smooth_every_ns`]; older values are frozen and don't change any more.
-    pub fn smoothed(&self) -> Vec<SmoothedSpeed> {
-        self.lock()
-            .recent_smoothed()
+    /// The smoothed speeds (forward and backward passes combined, re-run every [`smooth_every_ns`]) that are new
+    /// or changed since the last call, and any after them, in time order: a caller keeps the ones before.
+    pub fn smoothed_changes(&self) -> Vec<SmoothedSpeed> {
+        // A panic while holding the lock leaves the state usable, as in [`Self::lock`].
+        let mut sent = self.smoothed.lock().unwrap_or_else(|e| e.into_inner());
+        let (settled, values) = self.lock().smoothed_since(sent.settled);
+        sent.changes(settled, values)
             .into_iter()
             .map(SmoothedSpeed::from)
             .collect()
@@ -567,7 +604,7 @@ impl Fusion {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, ride_fusion::fusion::Fusion> {
         // A panic while holding the lock leaves the state usable; keep going rather than poison the app.
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.fusion.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -1217,4 +1254,40 @@ impl StreamWriter {
 #[uniffi::export]
 pub fn format_version() -> u32 {
     ride_session::FORMAT_VERSION
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A copy kept from the changes alone matches the whole ride's smoothing, however seldom it asks.
+    #[test]
+    fn smoothed_changes_keep_a_copy_up_to_date() {
+        let fusion = Fusion::new();
+        let mut copy: Vec<SmoothedSpeed> = Vec::new();
+        for s in 0..1500i64 {
+            let speed = 10.0 + 5.0 * (s as f64 / 40.0).sin();
+            let lat = 40.0 + s as f64 * 1e-4;
+            // A gap, as in a tunnel: the first fix after it changes the speeds before it.
+            if !(700..760).contains(&s) {
+                let t = s * 1_000_000_000;
+                fusion.on_fix(t, lat, -74.0, None, Some(5.0), Some(speed), Some(0.3));
+            }
+            if s % 15 != 0 && !(800..900).contains(&s) {
+                continue;
+            }
+            let changes = fusion.smoothed_changes();
+            if let Some(first) = changes.first() {
+                let from =
+                    copy.partition_point(|c| c.elapsed_realtime_ns < first.elapsed_realtime_ns);
+                copy.truncate(from);
+                copy.extend(changes);
+            }
+            let whole: Vec<_> = fusion.lock().smoothed();
+            let whole: Vec<_> = whole.into_iter().map(SmoothedSpeed::from).collect();
+            assert!(copy == whole, "the copy differs at {s} s");
+            assert!(fusion.smoothed_changes().is_empty(), "given twice at {s} s");
+        }
+        assert!(copy.len() > 1000);
+    }
 }

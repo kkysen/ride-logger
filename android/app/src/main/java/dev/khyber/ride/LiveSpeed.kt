@@ -34,6 +34,12 @@ object LiveSpeed {
     val error: StateFlow<String?> = _error
 
     private var lateInputs = 0uL
+    /** When (elapsed realtime ms) the map's and graph's copies last took Rust's smoothing. */
+    private var smoothTakenMs = 0L
+
+    /** Whether a screen is showing the live speed now: screens stop collecting when the app or the screen is off. */
+    private val watched: Boolean
+        get() = _estimate.subscriptionCount.value > 0
 
     /** The last position from GPS or Android's own location (lat, lon), for which transit feeds to record. */
     @Volatile
@@ -60,7 +66,7 @@ object LiveSpeed {
                 }
                 lateInputs = late
             }
-            handler?.postDelayed(this, PUBLISH_MS)
+            handler?.postDelayed(this, if (watched) PUBLISH_MS else UNWATCHED_PUBLISH_MS)
         }
     }
 
@@ -68,8 +74,19 @@ object LiveSpeed {
     // the first fix after it implies.
     private val smooth = object : Runnable {
         override fun run() {
+            val now = SystemClock.elapsedRealtime()
+            // With no map or graph showing, their copies only need to keep up with Rust's window, to save power;
+            // one that's opened catches up within a run of this.
+            if (LiveTrack.watched || LiveSeries.watched || now - smoothTakenMs >= UNWATCHED_SMOOTH_MS) {
+                smoothTakenMs = now
+                take()
+            }
+            handler?.postDelayed(this, SMOOTH_MS)
+        }
+
+        private fun take() {
             safely {
-                fusion?.smoothed()?.let {
+                fusion?.smoothedChanges()?.let {
                     LiveTrack.applySmoothed(it)
                     LiveSeries.applySmoothed(it)
                 }
@@ -78,7 +95,6 @@ object LiveSpeed {
                 fusion?.timelineSince(LiveSeries.timelineSettled)?.let { LiveSeries.applyTimeline(it) }
                 fusion?.trackPath()?.let { LiveTrack.applyTrackPath(it) }
             }
-            handler?.postDelayed(this, SMOOTH_MS)
         }
     }
 
@@ -101,6 +117,7 @@ object LiveSpeed {
         thread = t
         handler = Handler(t.looper)
         lateInputs = 0uL
+        smoothTakenMs = 0L
         reminder = StayReminder(context.applicationContext)
         safely {
             fusion = Fusion().also {
@@ -225,6 +242,12 @@ object LiveSpeed {
     }
 
     private const val PUBLISH_MS = 500L
+
+    /** With no screen showing it: as often as the graph keeps a live sample, and GPS fixes come. */
+    private const val UNWATCHED_PUBLISH_MS = 1_000L
+
+    /** Well within Rust's 10 minute window, since what leaves it isn't given again. */
+    private const val UNWATCHED_SMOOTH_MS = 15_000L
 
     /** How often the map picks up the latest smoothing: as often as Rust re-runs it. */
     private val SMOOTH_MS = smoothEveryNs() / 1_000_000

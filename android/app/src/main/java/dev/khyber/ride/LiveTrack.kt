@@ -55,6 +55,10 @@ object LiveTrack {
     /** Each leg's start, and its points. */
     private var legs = emptyList<Pair<Long, List<Point>>>()
 
+    /** Whether a screen is showing any of this now. */
+    val watched: Boolean
+        get() = _points.subscriptionCount.value > 0 || _underground.subscriptionCount.value > 0
+
     @Synchronized
     fun reset() {
         _points.value = PagedList.empty()

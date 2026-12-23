@@ -52,7 +52,7 @@ class BindingCostTest {
                 f.onFix(ts[0], 40.0, -74.0, 10.0, 5.0, 10.0, 0.3)
             }
             val ms = (System.nanoTime() - start) / 1e6
-            val smoothed = f.smoothed()
+            val smoothed = f.smoothedChanges()
             println("600 s at 400 Hz, smoothed every second: %.0f ms, %.1f ms per second of input, %d points".format(ms, ms / 600, smoothed.size))
             assertTrue(smoothed.size >= 600)
         }

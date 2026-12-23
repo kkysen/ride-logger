@@ -73,6 +73,10 @@ object LiveSeries {
         _samples.value = samples.replacingFrom(from, tail)
     }
 
+    /** Whether a screen is showing any of this now. */
+    val watched: Boolean
+        get() = _samples.subscriptionCount.value > 0 || _stops.subscriptionCount.value > 0 || _timeline.subscriptionCount.value > 0
+
     /** How many stops are settled in the copy here: what to ask `Fusion.stopsSince` from. */
     val stopsSettled: UInt
         @Synchronized get() = stopsCopy.settled
