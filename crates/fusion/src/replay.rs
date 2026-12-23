@@ -405,12 +405,7 @@ pub fn replay_with_hook(
             audio_times(rate, channels, session.stream_chunks("audio")?, &cuts),
             || {
                 let chunks = session.stream_chunks("audio")?;
-                Ok(Box::new(ahead(audio_events(
-                    rate,
-                    channels,
-                    chunks,
-                    cuts.clone(),
-                ))))
+                Ok(Box::new(audio_events(rate, channels, chunks, cuts.clone())))
             },
             || {
                 let chunks = chunks_of(read_stream_file(&path)?);
@@ -649,33 +644,64 @@ fn sensor_events<'a>(
     })
 }
 
-/// `events`, made on their own thread a little ahead of when they're asked for:
-/// decoding audio takes about as long as everything else, so the two overlap.
-fn ahead<T: Send + 'static>(
-    events: impl Iterator<Item = T> + Send + 'static,
-) -> impl Iterator<Item = T> {
-    // A few audio chunks' reads: enough to keep both busy, and little memory.
-    let (send, receive) = std::sync::mpsc::sync_channel(64);
-    let mut thread = Some(std::thread::spawn(move || {
-        for event in events {
-            // The replay stopped early.
-            if send.send(event).is_err() {
+/// How many threads decode audio at once: decoding takes longer than everything else in a replay,
+/// and more than this wait on the rest.
+const DECODERS: usize = 3;
+
+/// `items` through `f` on [`DECODERS`] threads, in order, a few ahead of when they're asked for.
+/// Each thread takes every [`DECODERS`]th item, so the results come back in turn.
+fn ahead<T: Send + 'static, U: Send + 'static>(
+    items: impl Iterator<Item = T> + Send + 'static,
+    f: impl Fn(T) -> U + Clone + Send + 'static,
+) -> impl Iterator<Item = U> {
+    let mut threads = Vec::new();
+    let mut inputs = Vec::new();
+    let mut outputs = Vec::new();
+    for _ in 0..DECODERS {
+        // One waiting on each side: enough to keep every thread busy, and little memory.
+        let (send_input, input) = std::sync::mpsc::sync_channel::<T>(1);
+        let (send_output, output) = std::sync::mpsc::sync_channel::<U>(1);
+        let f = f.clone();
+        inputs.push(send_input);
+        outputs.push(output);
+        threads.push(std::thread::spawn(move || {
+            for item in input {
+                // The replay stopped early.
+                if send_output.send(f(item)).is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+    threads.push(std::thread::spawn(move || {
+        for (i, item) in items.enumerate() {
+            if inputs[i % DECODERS].send(item).is_err() {
                 break;
             }
         }
     }));
+    let mut next = 0;
     std::iter::from_fn(move || {
-        receive.recv().ok().or_else(|| {
-            // Ended: by finishing, or by a panic, which mustn't pass for the end of the audio.
-            if let Some(Err(panic)) = thread.take().map(std::thread::JoinHandle::join) {
+        if let Ok(value) = outputs[next % DECODERS].recv() {
+            next += 1;
+            return Some(value);
+        }
+        // Ended: by finishing, or by a panic, which mustn't pass for the end of the audio.
+        // The other threads end once their results have nowhere to go.
+        outputs
+            .iter_mut()
+            .for_each(|o| *o = std::sync::mpsc::channel().1);
+        for thread in threads.drain(..) {
+            if let Err(panic) = thread.join() {
                 std::panic::resume_unwind(panic);
             }
-            None
-        })
+        }
+        None
     })
 }
 
 /// Where a chunk's reads fall on the clock.
+#[derive(Clone, Copy)]
 struct AudioReads {
     rate: u32,
     /// The latest (frame, elapsed realtime ns) recorded, by which reads are placed.
@@ -734,17 +760,23 @@ fn audio_times<'a>(
 fn audio_events(
     rate: u32,
     channels: usize,
-    chunks: impl Iterator<Item = anyhow::Result<AudioChunk>>,
+    chunks: impl Iterator<Item = anyhow::Result<AudioChunk>> + Send + 'static,
     cuts: Vec<(i64, i64)>,
 ) -> impl Iterator<Item = anyhow::Result<(i64, Event)>> {
     let mut reads = AudioReads { rate, clock: None };
-    chunks.flat_map(move |chunk| {
-        let mut chunk = match chunk {
-            Ok(chunk) => chunk,
+    let all_cuts = cuts.clone();
+    // The clock carries over from chunk to chunk, so it's followed in order, before decoding them side by side.
+    let placed = chunks.filter_map(move |chunk| match chunk {
+        Ok(chunk) => (!reads.on_chunk(&chunk, &all_cuts)).then_some(Ok((chunk, reads))),
+        Err(e) => Some(Err(e)),
+    });
+    ahead(placed, move |chunk| {
+        let (mut chunk, reads) = match chunk {
+            Ok(placed) => placed,
             Err(e) => return vec![Err(e)],
         };
         let mut events = Vec::new();
-        if reads.on_chunk(&chunk, &cuts) || !ride_session::audio_pack::restore(&mut chunk) {
+        if !ride_session::audio_pack::restore(&mut chunk) {
             return events;
         }
         let read_frames = audio_read_frames(rate);
@@ -781,4 +813,35 @@ fn audio_events(
         }
         events
     })
+    .flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ahead_keeps_the_order() {
+        for n in 0..20 {
+            // Later items finish sooner.
+            let slow = |i: u64| {
+                std::thread::sleep(std::time::Duration::from_millis(5 - i % 5));
+                i * 2
+            };
+            let doubled: Vec<u64> = ahead(0..n, slow).collect();
+            assert_eq!(doubled, (0..n).map(|i| i * 2).collect::<Vec<_>>());
+        }
+        // Stopping early doesn't wait for the rest.
+        assert_eq!(ahead(0.., |i: u64| i).take(5).count(), 5);
+    }
+
+    #[test]
+    #[should_panic(expected = "item 7")]
+    fn ahead_passes_a_panic_on() {
+        let f = |i: u64| {
+            assert!(i != 7, "item 7");
+            i
+        };
+        ahead(0..100, f).for_each(drop);
+    }
 }
