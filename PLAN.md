@@ -1857,6 +1857,28 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
     "alighted should be adjusted to a second after the doors opening" (at 3:15:29 pm): snap the "alighted" tap to 1 s after the opening heard;
     "walking within open gangway G" (Fri Nov 27, 6:20 pm, at 6:21:05 pm): the rider walks between cars of an open gangway train
     (cars 4051 to 4054), which must read as walking on the train, not a walk off or a stop.
+57. Speed, energy, and audio storage (rider, 2026-12-23: "massively optimizing the code", "optimize for energy usage somewhat",
+    "optimize storage better, especially for the huge audio files").
+    Done on the PC (2026-12-23, `4157626` to `132dcde`), not yet on the phone:
+    - A past ride's replay (Mon Nov 16, 1:53 pm, 45:00): 15.7 s to 4.8 s, with identical results.
+    - The same ride live: 116.6 s to 28.8 s. The live smoothing stops going back once it stops changing,
+      so its speeds differ a little from before (0.0085 m/s on average); every other output is identical.
+      Past rides give identical results on all 35 rides since Nov 1 that replay (item 58 has the one that does not).
+      Checked against smoothing the whole window at each of the first 1,863 ticks, 3 differed by over 0.05 m/s, all at the window's far edge.
+    - Nothing grows with the ride: each twentieth of two long rides (2:40 and 3:14) costs no more than the ones before for the same kind of riding.
+      The app's live map, graph, and top speed did (each update copied the whole ride); `PagedList` fixed them.
+    - Energy: less work for live speed while no screen shows it. Battery not measured: needs a ride on the phone.
+    - Audio: finished rides are packed by undoing the microphones' automatic gain exactly (`mic_gain.rs`, `audio_codec.rs`), lossless and hash-checked:
+      543 MB to 408 MB for that ride, 0.80 of FLAC over a fifteenth of the chunks of every session (0.73 for 24-bit stereo).
+    Left:
+    - Rides already stored as FLAC stay so until `ride recompress` runs on them again; the rider's call.
+      Needs the app updated first, since older builds can't read packed audio.
+    - While recording, audio is still written with `zstd -3` (about 1,180 MB/h) and packed after the ride.
+    - A smaller lossy copy on the phone still waits on the rider's listening (item 42's clips).
+    - Live smoothing is most of the live cost: up to 34 ms a second of ride on the PC (Thu Oct 22, `20261022-002914`).
+58. A ride that can't be replayed (found 2026-12-23): Sun Nov 15, 2:08 pm fails with "incomplete deflate stream".
+    Its downloaded orbit file (`orbits/BRDC00WRD_S_20263190000_01D_MN.rnx.gz`) is cut short, and `read_session_orbits` fails the whole replay on it.
+    One bad orbit file should be reported and left out; also check that the app never keeps a partial download.
 
 ## Future: flights
 - Same logger, in airplane mode: GNSS is receive-only and usually keeps working; needs a window seat, expect weak signal and gaps.
