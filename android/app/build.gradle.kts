@@ -1,3 +1,4 @@
+import com.android.build.api.variant.BuildConfigField
 import com.google.protobuf.gradle.proto
 import javax.inject.Inject
 
@@ -148,8 +149,26 @@ val uniffiBindings = tasks.register<UniffiBindings>("uniffiBindings") {
     outDir.set(layout.buildDirectory.dir("generated/uniffi"))
 }
 
+// The commit the app is built from, for the version on the main screen (`Version.kt`).
+fun git(vararg args: String): Provider<String> = providers.exec {
+    workingDir = repoRoot
+    commandLine("git", *args)
+}.standardOutput.asText.map { it.trim() }
+val commit = git("rev-parse", "HEAD")
+val commitUnixS = git("log", "-1", "--format=%ct")
+// Only what goes into the app: not the plan, scripts, or analysis examples.
+val modified = git(
+    "status", "--porcelain", "--",
+    "android", "crates", "proto", ".cargo", "Cargo.toml", "Cargo.lock", ":!crates/*/examples",
+).map { it.isNotEmpty() }
+
 androidComponents {
     onVariants { variant ->
+        variant.buildConfigFields?.apply {
+            put("COMMIT", commit.map { BuildConfigField("String", "\"$it\"", null) })
+            put("COMMIT_UNIX_MS", commitUnixS.map { BuildConfigField("long", "${it}000L", null) })
+            put("MODIFIED", modified.map { BuildConfigField("boolean", "$it", "Whether there were uncommitted changes.") })
+        }
         variant.sources.jniLibs?.addGeneratedSourceDirectory(cargoBuildAndroid, CargoBuildAndroid::outDir)
         variant.sources.kotlin?.addGeneratedSourceDirectory(uniffiBindings, UniffiBindings::outDir)
     }

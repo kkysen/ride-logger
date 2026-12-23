@@ -346,7 +346,7 @@ class MainActivity : ComponentActivity() {
                     }) { Text(if (auth.signedIn) "Sign in again" else "Sign in to OneDrive") }
                     HapticButton(onClick = { RecompressWorker.enqueueThenUpload(this@MainActivity) }) { Text("Upload now") }
                 }
-                Text("App ${BuildConfig.VERSION_NAME}, " + rustCoreStatus, style = MaterialTheme.typography.bodySmall)
+                Version(rustCoreStatus)
             }
             if (state.recording) {
                 HorizontalDivider()
