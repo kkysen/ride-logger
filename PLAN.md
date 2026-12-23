@@ -1878,7 +1878,11 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
     - Live smoothing is most of the live cost: up to 34 ms a second of ride on the PC (Thu Oct 22, `20261022-002914`).
 58. A ride that can't be replayed (found 2026-12-23): Sun Nov 15, 2:08 pm fails with "incomplete deflate stream".
     Its downloaded orbit file (`orbits/BRDC00WRD_S_20263190000_01D_MN.rnx.gz`) is cut short, and `read_session_orbits` fails the whole replay on it.
-    One bad orbit file should be reported and left out; also check that the app never keeps a partial download.
+    Done (`3cc3890`, not yet on the phone): a bad orbit file is reported and left out, and that ride replays.
+    The app did keep partial downloads if they ended without an error; now each is checked to be whole before it replaces the last one.
+    Left: that ride has no usable orbits, so none of its 2,154 raw GNSS epochs solve; `just orbits` can download the day's complete file.
+59. The app's version shown as in Scramble (rider, 2026-12-23: "have the version displayed like it is in scramble with the date and time").
+    Done (`ac17044`, not yet on the phone, not seen on a screen): a tap on the version opens its commit, linked to GitHub, and the commit's date and time.
 
 ## Future: flights
 - Same logger, in airplane mode: GNSS is receive-only and usually keeps working; needs a window seat, expect weak signal and gaps.
