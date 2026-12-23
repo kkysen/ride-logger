@@ -87,6 +87,68 @@ struct Leg {
     known: (i64, f64),
 }
 
+/// What smoothing needs of an [`Estimate`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Passed {
+    pub speed_mps: f64,
+    pub sigma_mps: f64,
+    pub accel_mps2: f64,
+    pub initialized: bool,
+}
+
+/// Where an estimator has got to (see [`LiveSpeedEstimator::settling`]).
+#[derive(Clone, Debug)]
+pub(crate) struct Settling {
+    v: f64,
+    b: f64,
+    sigma: f64,
+    bias_sigma: f64,
+    correlation: f64,
+    accel: f64,
+    gravity: [f64; 3],
+    axis: [f64; 3],
+    axis_cross: [f64; 3],
+    gyro_bias: [f64; 3],
+    max_speed_mps: Option<f64>,
+    flags: [bool; 6],
+    rejects: u32,
+}
+
+/// How close two passes' states must be to go on as one ([`Settling::meets`]): the speed (m/s), and what leaks
+/// into the acceleration along the track, so grows with time: the bias, gravity, and the axis (m/s^2; an axis off
+/// by an angle leaks that much of a train's 1 m/s^2), over the minutes of a tunnel.
+const MEETS_SPEED_MPS: f64 = 0.01;
+const MEETS_ACCEL_MPS2: f64 = 0.001;
+/// And the sigmas, relatively, and the gyro's bias (rad/s): a tenth of what's left after a minute's learning.
+const MEETS_SIGMA: f64 = 0.01;
+const MEETS_GYRO_RAD_S: f64 = 1e-5;
+
+impl Settling {
+    /// Whether an estimator here would go on as one at `other` does, given the same inputs.
+    pub(crate) fn meets(&self, other: &Self) -> bool {
+        let near = |a: f64, b: f64, by: f64| (a - b).abs() <= by;
+        let near3 = |a: &[f64; 3], b: &[f64; 3], by: f64| (0..3).all(|i| near(a[i], b[i], by));
+        let same = |a: f64, b: f64| near(a, b, MEETS_SIGMA * b.abs());
+        self.flags == other.flags
+            && self.rejects == other.rejects
+            && self.max_speed_mps == other.max_speed_mps
+            && near(self.v, other.v, MEETS_SPEED_MPS)
+            && near(self.accel, other.accel, 2.0 * MEETS_SPEED_MPS)
+            && near(self.b, other.b, MEETS_ACCEL_MPS2)
+            && same(self.sigma, other.sigma)
+            && same(self.bias_sigma, other.bias_sigma)
+            && near(self.correlation, other.correlation, MEETS_SIGMA)
+            && near3(&self.gravity, &other.gravity, MEETS_ACCEL_MPS2)
+            && near3(&self.axis, &other.axis, MEETS_ACCEL_MPS2)
+            && near3(
+                &self.axis_cross,
+                &other.axis_cross,
+                MEETS_ACCEL_MPS2 * norm(&other.axis_cross),
+            )
+            && near3(&self.gyro_bias, &other.gyro_bias, MEETS_GYRO_RAD_S)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct SpeedRef {
     t_ns: i64,
@@ -1333,6 +1395,44 @@ impl LiveSpeedEstimator {
             initialized: self.initialized,
             accel_mps2: self.accel,
             max_speed_mps: self.max_speed_mps,
+        }
+    }
+
+    /// What smoothing needs of [`Self::estimate`], without the sets it collects.
+    pub(crate) fn passed(&self) -> Passed {
+        Passed {
+            speed_mps: self.v.abs(),
+            sigma_mps: self.p00.max(0.0).sqrt(),
+            accel_mps2: self.accel,
+            initialized: self.initialized,
+        }
+    }
+
+    /// The state that decides how the estimate goes on, just after a GNSS measurement: what's restarted at each
+    /// (the acceleration since the last one) or the same for any pass over the same inputs (the last GNSS speeds)
+    /// is left out.
+    pub(crate) fn settling(&self) -> Settling {
+        Settling {
+            v: self.v,
+            b: self.b,
+            sigma: self.p00.max(0.0).sqrt(),
+            bias_sigma: self.p11.max(0.0).sqrt(),
+            correlation: self.p01 / (self.p00 * self.p11).sqrt().max(1e-12),
+            accel: self.accel,
+            gravity: self.gravity,
+            axis: self.axis,
+            axis_cross: self.axis_cross,
+            gyro_bias: self.gyro_bias,
+            max_speed_mps: self.max_speed_mps,
+            flags: [
+                self.initialized,
+                self.axis_known,
+                self.axis_sign_known,
+                self.axis_from_gnss,
+                self.stopped,
+                self.still_since_ns != 0,
+            ],
+            rejects: self.gnss_reject_streak,
         }
     }
 

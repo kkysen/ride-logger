@@ -28,7 +28,7 @@ use ride_session::proto::{GnssMeasurementsEvent, GnssNavigationMessage};
 use crate::car_beacons::{self, CarReading, CarTracker};
 use crate::doors::ChimeCars;
 use crate::doors::{DoorCycle, DoorDetector};
-use crate::live_speed::{Estimate, LiveSpeedEstimator, SUBWAY_MAX_SPEED_MPS};
+use crate::live_speed::{Estimate, LiveSpeedEstimator, Passed, SUBWAY_MAX_SPEED_MPS, Settling};
 use crate::position::{PositionEstimate, PositionInput, smooth};
 use crate::stations::{self, CarType, Station};
 use crate::stops::{self as train_stops, StopDetector};
@@ -733,6 +733,16 @@ pub struct Fusion {
     /// check needs of the speed, without smoothing.
     live_speeds: Vec<(i64, f32)>,
     window_ns: Option<i64>,
+    /// How many inputs and forward samples have left the window, so those kept are numbered from there.
+    inputs_dropped: usize,
+    forward_dropped: usize,
+    /// The inputs that [`bound_gaps`] goes by: the good fixes, and when steps were detected and whether running.
+    gap_fixes: VecDeque<Fix>,
+    gap_steps: VecDeque<(i64, bool)>,
+    /// With a window: the latest smoothing's backward pass, and the first input that arrived late since
+    /// (by number), which that pass didn't have.
+    backward: BackwardPass,
+    unsmoothed_from: usize,
     /// With a window: the latest smoothing of it, the values frozen as they left it,
     /// and the settled time at or after which smoothing re-runs.
     recent: VecDeque<SmoothedSpeed>,
@@ -873,6 +883,12 @@ impl Fusion {
             forward: VecDeque::new(),
             live_speeds: Vec::new(),
             window_ns,
+            inputs_dropped: 0,
+            forward_dropped: 0,
+            gap_fixes: VecDeque::new(),
+            gap_steps: VecDeque::new(),
+            backward: BackwardPass::default(),
+            unsmoothed_from: usize::MAX,
             recent: VecDeque::new(),
             frozen: Vec::new(),
             next_smooth_ns: None,
@@ -2313,8 +2329,7 @@ impl Fusion {
             self.settle(t, input);
         }
         if self.window_ns.is_some() {
-            self.recent = self.smooth_window().into();
-            self.smoothed_measured_ns = self.measured_ns;
+            self.smooth_again();
         }
     }
 
@@ -2525,8 +2540,7 @@ impl Fusion {
         if self.window_ns.is_some() && !self.no_live_smoothing {
             let next = *self.next_smooth_ns.get_or_insert(t_ns);
             if t_ns >= next && self.measured_ns != self.smoothed_measured_ns {
-                self.recent = self.smooth_window().into();
-                self.smoothed_measured_ns = self.measured_ns;
+                self.smooth_again();
                 self.next_smooth_ns =
                     Some(t_ns - t_ns.rem_euclid(SMOOTH_EVERY_NS) + SMOOTH_EVERY_NS);
             }
@@ -3253,14 +3267,27 @@ impl Fusion {
     }
 
     fn buffer(&mut self, t_ns: i64, input: Input) {
-        // Over a whole ride, a late input goes in its place, after any at the same time, as a stable sort would
-        // put it: smoothing then needs no sorted copy of every input.
-        if self.window_ns.is_none() && self.inputs.back().is_some_and(|&(t, _)| t > t_ns) {
+        match &input {
+            Input::Fix(f) if f.accuracy.is_some_and(|a| a <= GAP_FIX_M) => {
+                let i = self
+                    .gap_fixes
+                    .partition_point(|f| f.elapsed_realtime_ns <= t_ns);
+                self.gap_fixes.insert(i, **f);
+            }
+            Input::Walking(running) => {
+                let i = self.gap_steps.partition_point(|&(t, _)| t <= t_ns);
+                self.gap_steps.insert(i, (t_ns, *running));
+            }
+            _ => {}
+        }
+        // A late input goes in its place, after any at the same time.
+        if self.inputs.back().is_some_and(|&(t, _)| t > t_ns) {
             let i = self.inputs.partition_point(|&(t, _)| t <= t_ns);
             self.inputs.insert(i, (t_ns, input));
-            return;
+            self.unsmoothed_from = self.unsmoothed_from.min(self.inputs_dropped + i);
+        } else {
+            self.inputs.push_back((t_ns, input));
         }
-        self.inputs.push_back((t_ns, input));
         if let Some(window) = self.window_ns {
             // Smoothed with a window's worth of GNSS after it, or too old to wait any longer.
             let measured = &self.measured;
@@ -3274,6 +3301,18 @@ impl Fusion {
             };
             while self.inputs.front().is_some_and(|(t, _)| done(*t)) {
                 self.inputs.pop_front();
+                self.inputs_dropped += 1;
+            }
+            let oldest = self.inputs.front().map_or(t_ns, |&(t, _)| t);
+            while self
+                .gap_fixes
+                .front()
+                .is_some_and(|f| f.elapsed_realtime_ns < oldest)
+            {
+                self.gap_fixes.pop_front();
+            }
+            while self.gap_steps.front().is_some_and(|&(t, _)| t < oldest) {
+                self.gap_steps.pop_front();
             }
             while let Some(&(t, ref f)) = self.forward.front() {
                 if !done(t) {
@@ -3292,17 +3331,19 @@ impl Fusion {
                     _ => combine(
                         t,
                         f,
-                        &Estimate {
+                        &Passed {
+                            speed_mps: f.speed_mps,
+                            sigma_mps: f.sigma_mps,
+                            accel_mps2: f.accel_mps2,
                             initialized: false,
-                            ..f.clone()
                         },
                     ),
                 };
                 self.frozen_distance.add(&value);
                 self.frozen.push(value);
                 self.forward.pop_front();
+                self.forward_dropped += 1;
             }
-            let oldest = self.inputs.front().map_or(t_ns, |&(t, _)| t);
             while self.measured.len() > 1 && self.measured[1] <= oldest {
                 self.measured.pop_front();
             }
@@ -3591,39 +3632,50 @@ impl Fusion {
         ratios[ratios.len() / 2].clamp(AHEAD_SCALE.0, AHEAD_SCALE.1)
     }
 
-    /// Smoothed speeds at every fix and sample time in the window: the forward estimate there combined with
-    /// a backward pass over the window, each weighted by its variance. The backward pass gets no weight until a
-    /// measurement initializes it, since it starts from nothing at the window's end.
+    /// Smoothed speeds at every fix and sample time of the inputs kept: the forward estimate there combined with
+    /// a backward pass over them, each weighted by its variance. The backward pass gets no weight until a
+    /// measurement initializes it, since it starts from nothing at the end.
     fn smooth_window(&self) -> Vec<SmoothedSpeed> {
+        self.combine_passes(&self.backward_pass(&BackwardPass::default()))
+    }
+
+    /// [`Self::smooth_window`] again, with the inputs since the last time: the backward pass goes back only until
+    /// it meets the last one (see [`Self::backward_pass`]), so each time costs what changed, not the window.
+    fn smooth_again(&mut self) {
+        let pass = self.backward_pass(&self.backward);
+        self.recent = self.combine_passes(&pass).into();
+        self.backward = pass;
+        self.unsmoothed_from = usize::MAX;
+        self.smoothed_measured_ns = self.measured_ns;
+    }
+
+    /// The backward pass over the inputs kept. Once it stands at a measurement as the `last` pass did there
+    /// ([`Settling::meets`]), it would go on as that one did, so the rest is that one's.
+    /// A GNSS speed sets the speed and its sigma, so with GNSS that's seconds back; over a tunnel it's the far side
+    /// of it, the fix after it having corrected it all. Any input that arrived late is behind it too.
+    fn backward_pass(&self, last: &BackwardPass) -> BackwardPass {
         let Some(&(end, _)) = self.inputs.back() else {
-            return Vec::new();
-        };
-        // Settled inputs are in time order, except any that arrived late; sort a copy for those.
-        // Copied only then: over a whole ride, a copy is a pointer per IMU sample.
-        let sorted: Option<Vec<&(i64, Input)>> =
-            (!self.inputs.iter().is_sorted_by_key(|(t, _)| *t)).then(|| {
-                let mut inputs: Vec<_> = self.inputs.iter().collect();
-                inputs.sort_by_key(|(t, _)| *t);
-                inputs
-            });
-        let inputs = || -> Box<dyn DoubleEndedIterator<Item = &(i64, Input)> + '_> {
-            match &sorted {
-                Some(sorted) => Box::new(sorted.iter().copied()),
-                None => Box::new(self.inputs.iter()),
-            }
+            return BackwardPass::default();
         };
         let mut backward = self.estimator.reversed();
-        // Forward samples from the latest back, each paired with the backward estimate once the pass reaches it.
-        let mut pending = self.forward.iter().rev().peekable();
-        let mut pairs: Vec<(i64, &Estimate, Estimate)> = Vec::with_capacity(self.forward.len());
+        // The forward samples' estimates and the measurements' states, from the latest back.
+        let mut passed: Vec<Passed> = Vec::new();
+        let mut states: Vec<PassState> = Vec::new();
+        let forward_end = self.forward_dropped + self.forward.len();
+        let forward_t = |passed: usize| {
+            let i = self.forward.len().checked_sub(passed + 1)?;
+            Some(self.forward[i].0)
+        };
+        let mut old_states = last.states.iter().rev().peekable();
         // Going back through a door cycle's dwell: the time it began.
         let mut standing_since: Option<i64> = None;
-        // The last (earliest so far) time a measurement set the backward speed, and the first pair after it.
+        // The last (earliest so far) time a measurement set the backward speed, and the first sample after it.
         let mut anchor: Option<(i64, usize)> = None;
-        for &(t, ref input) in inputs().rev() {
+        for (i, &(t, ref input)) in self.inputs.iter().enumerate().rev() {
             // Reversed time runs forward from the end; rotation changes sign, acceleration doesn't
             // (see `LiveSpeedEstimator::reversed`).
             let tr = end - t + 1;
+            let mut measured = false;
             match *input {
                 Input::Accel(a) => {
                     let a = a.map(f64::from);
@@ -3632,23 +3684,24 @@ impl Fusion {
                         Some(from) if t >= from => backward.on_known_stop(tr),
                         Some(_) => {
                             standing_since = None;
-                            anchor = Some((t, pairs.len()));
+                            anchor = Some((t, passed.len()));
                         }
                         None => {}
                     }
                 }
                 Input::Walking(running) => {
                     backward.on_walking(tr, running);
-                    anchor = Some((t, pairs.len()));
+                    anchor = Some((t, passed.len()));
                 }
                 Input::StandingSince(from) => {
                     // As in the forward pass (`on_door_cycle`): the drift since the last measurement, as a ramp.
                     if let Some((ta, first)) = anchor
                         && ta > t
                     {
-                        let error = backward.estimate(tr).speed_mps;
-                        for (ts, _, b) in &mut pairs[first..] {
-                            let ramp = error * (ta - *ts) as f64 / (ta - t) as f64;
+                        let error = backward.passed().speed_mps;
+                        for (k, b) in passed.iter_mut().enumerate().skip(first) {
+                            let ts = self.forward[self.forward.len() - 1 - k].0;
+                            let ramp = error * (ta - ts) as f64 / (ta - t) as f64;
                             b.speed_mps = (b.speed_mps - ramp.clamp(0.0, error)).max(0.0);
                         }
                     }
@@ -3662,41 +3715,68 @@ impl Fusion {
                 Input::Car(ref c) => backward.on_car_accel(tr, c.0, c.1),
                 Input::Speed(ref v) => {
                     backward.on_gnss_speed(tr, v.0, v.1);
-                    anchor = Some((t, pairs.len()));
+                    anchor = Some((t, passed.len()));
+                    measured = true;
                 }
                 // Going back past a switch, the bound is the one before it.
                 Input::MaxSpeedBefore(ref before) => backward.set_max_speed(**before),
                 Input::Fix(ref f) => {
                     backward.on_gnss_fix(tr, f.lat, f.lon, f.accuracy, f.speed, f.speed_sigma);
                     if f.speed.is_some() {
-                        anchor = Some((t, pairs.len()));
+                        anchor = Some((t, passed.len()));
+                        measured = true;
                     }
                 }
             }
-            while let Some(&&(ts, ref f)) = pending.peek() {
-                if ts < t {
-                    break;
+            // At a measurement, so no sample passed waits for the ramp of a standing before it.
+            if measured && standing_since.is_none() {
+                let at = PassState {
+                    input: self.inputs_dropped + i,
+                    forward_end: forward_end - passed.len(),
+                    state: backward.settling(),
+                };
+                while old_states.next_if(|o| o.input > at.input).is_some() {}
+                if at.input < self.unsmoothed_from
+                    && let Some(old) = old_states.peek()
+                    && old.input == at.input
+                    && old.forward_end == at.forward_end
+                    && at.state.meets(&old.state)
+                {
+                    return last.up_to(old, self, passed, states);
                 }
-                pairs.push((ts, f, backward.estimate(end - ts + 1)));
-                pending.next();
+                states.push(at);
+            }
+            while forward_t(passed.len()).is_some_and(|ts| ts >= t) {
+                passed.push(backward.passed());
             }
         }
-        let mut out: Vec<SmoothedSpeed> =
-            pairs.iter().map(|(ts, f, b)| combine(*ts, f, b)).collect();
-        out.reverse();
-        let fixes: Vec<&Fix> = inputs()
-            .filter_map(|(_, input)| match input {
-                Input::Fix(f) if f.accuracy.is_some_and(|a| a <= GAP_FIX_M) => Some(&**f),
-                _ => None,
-            })
+        passed.reverse();
+        states.reverse();
+        BackwardPass {
+            from: forward_end - passed.len(),
+            passed: passed.into(),
+            states: states.into(),
+        }
+    }
+
+    /// The forward estimates combined with a backward pass, bounded, and held to the track.
+    fn combine_passes(&self, pass: &BackwardPass) -> Vec<SmoothedSpeed> {
+        let Some(skip) = pass.from.checked_sub(self.forward_dropped) else {
+            return Vec::new();
+        };
+        let mut out: Vec<SmoothedSpeed> = self
+            .forward
+            .iter()
+            .skip(skip)
+            .zip(&pass.passed)
+            .map(|((t, f), b)| combine(*t, f, b))
             .collect();
-        let steps: Vec<(i64, bool)> = inputs()
-            .filter_map(|&(t, ref input)| match *input {
-                Input::Walking(running) => Some((t, running)),
-                _ => None,
-            })
-            .collect();
-        bound_gaps(&mut out, &fixes, &steps, &self.subway_changes);
+        bound_gaps(
+            &mut out,
+            &self.gap_fixes,
+            &self.gap_steps,
+            &self.subway_changes,
+        );
         if self.track_hold {
             // Only legs within the window are held, and a leg starts within a dwell of its first stop: the records
             // and good fixes from a dwell before the window, so a tick costs the same however long the ride.
@@ -3710,6 +3790,54 @@ impl Fusion {
         }
         accel_from_speeds(&mut out);
         out
+    }
+}
+
+/// The backward pass at a measurement.
+#[derive(Clone, Debug)]
+struct PassState {
+    /// The measurement's index among all the inputs so far.
+    input: usize,
+    /// The forward samples before this one (by index among all so far) are yet to be passed.
+    forward_end: usize,
+    state: Settling,
+}
+
+/// A backward pass's estimates at the forward samples from the one numbered `from` on, and its states at
+/// the measurements on the way, all in time order.
+#[derive(Default)]
+struct BackwardPass {
+    from: usize,
+    passed: VecDeque<Passed>,
+    states: VecDeque<PassState>,
+}
+
+impl BackwardPass {
+    /// This pass up to `met`, then `passed` and `states` (latest first) after it.
+    fn up_to(
+        &self,
+        met: &PassState,
+        fusion: &Fusion,
+        passed: Vec<Passed>,
+        states: Vec<PassState>,
+    ) -> Self {
+        let from = self.from.max(fusion.forward_dropped);
+        let kept = self
+            .passed
+            .iter()
+            .skip(from - self.from)
+            .take(met.forward_end.saturating_sub(from));
+        Self {
+            from,
+            passed: kept.copied().chain(passed.into_iter().rev()).collect(),
+            states: self
+                .states
+                .iter()
+                .filter(|s| (fusion.inputs_dropped..=met.input).contains(&s.input))
+                .cloned()
+                .chain(states.into_iter().rev())
+                .collect(),
+        }
     }
 }
 
@@ -3752,25 +3880,21 @@ fn accel_from_speeds(out: &mut [SmoothedSpeed]) {
 /// `steps`: when steps were detected, and whether running; `subway`: when the subway detector switched, and to what.
 fn bound_gaps(
     out: &mut [SmoothedSpeed],
-    fixes: &[&Fix],
-    steps: &[(i64, bool)],
+    fixes: &VecDeque<Fix>,
+    steps: &VecDeque<(i64, bool)>,
     subway: &[(i64, bool)],
 ) {
     let in_subway_at = |t: i64| {
-        subway
-            .iter()
-            .take_while(|&&(at, _)| at <= t)
-            .last()
-            .is_some_and(|&(_, on)| on)
+        let i = subway.partition_point(|&(at, _)| at <= t);
+        i.checked_sub(1).is_some_and(|i| subway[i].1)
     };
     // The gait during the step window before a detection (running wins over walking).
     let feet_at = |t: i64| {
         let from = steps.partition_point(|&(at, _)| at < t);
         let to = steps.partition_point(|&(at, _)| at <= t + GAP_STEP_WINDOW_NS);
-        steps[from..to].iter().map(|&(_, running)| running).max()
+        steps.range(from..to).map(|&(_, running)| running).max()
     };
-    for pair in fixes.windows(2) {
-        let (a, b) = (pair[0], pair[1]);
+    for (a, b) in fixes.iter().zip(fixes.iter().skip(1)) {
         let (ta, tb) = (a.elapsed_realtime_ns, b.elapsed_realtime_ns);
         if tb - ta < GAP_MIN_NS {
             continue;
@@ -3778,7 +3902,8 @@ fn bound_gaps(
         let gap_s = (tb - ta) as f64 * 1e-9;
         let (mut walk_s, mut run_s) = (0.0, 0.0);
         let mut last = ta;
-        for &(t, running) in steps.iter().filter(|&&(t, _)| t > ta && t <= tb) {
+        let after = |t: i64| steps.partition_point(|&(at, _)| at <= t);
+        for &(t, running) in steps.range(after(ta)..after(tb)) {
             let covered = (t - last.max(t - GAP_STEP_WINDOW_NS)).max(0) as f64 * 1e-9;
             last = t;
             if running {
@@ -3800,7 +3925,10 @@ fn bound_gaps(
         }
         let on_foot = straight / gap_s < VEHICLE_MPS
             && !in_subway_at(ta)
-            && !subway.iter().any(|&(t, on)| on && t > ta && t < tb);
+            && !subway[subway.partition_point(|&(t, _)| t <= ta)..]
+                .iter()
+                .take_while(|&&(t, _)| t < tb)
+                .any(|&(_, on)| on);
         if on_foot {
             for s in &mut out[from..to] {
                 let hold = match feet_at(s.elapsed_realtime_ns) {
@@ -3857,7 +3985,7 @@ impl Distance {
     }
 }
 
-fn combine(t: i64, f: &Estimate, b: &Estimate) -> SmoothedSpeed {
+fn combine(t: i64, f: &Estimate, b: &Passed) -> SmoothedSpeed {
     let wf = 1.0 / f.sigma_mps.max(1e-3).powi(2);
     let wb = if b.initialized {
         1.0 / b.sigma_mps.max(1e-3).powi(2)
