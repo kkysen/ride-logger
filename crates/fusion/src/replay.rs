@@ -377,13 +377,16 @@ pub fn replay_with_hook(
 
     let mut sources: Vec<Source> = Vec::new();
     for &(sensor_type, name) in &sensors {
+        let events = || {
+            let chunks = session.stream_chunks(name)?;
+            anyhow::Ok(
+                sensor_events(sensor_type, chunks)
+                    .filter(|e| e.as_ref().map_or(true, |(t, _)| !in_cuts(&cuts, *t))),
+            )
+        };
         sources.push(in_order(
-            || {
-                Ok(Box::new(
-                    sensor_events(sensor_type, session.stream_chunks(name)?)
-                        .filter(|e| e.as_ref().map_or(true, |(t, _)| !in_cuts(&cuts, *t))),
-                ))
-            },
+            events()?.map(|e| e.map(|(t, _)| t)),
+            || Ok(Box::new(events()?)),
             || {
                 sensor_events(sensor_type, chunks_of(session.read_stream(name)?))
                     .filter(|e| e.as_ref().map_or(true, |(t, _)| !in_cuts(&cuts, *t)))
@@ -396,18 +399,23 @@ pub fn replay_with_hook(
     if let Some((rate, channels)) = audio_rate.filter(|_| !options.ignore_audio)
         && session.stream_path("audio").exists()
     {
-        // Still FLAC where recompressed: each chunk is decoded only as it's fed.
+        // Still FLAC where recompressed: each chunk is decoded once, just ahead of when it's fed.
         let path = session.stream_path("audio");
         sources.push(in_order(
+            audio_times(rate, channels, session.stream_chunks("audio")?, &cuts),
             || {
-                Ok(Box::new(audio_events(
+                let chunks = session.stream_chunks("audio")?;
+                Ok(Box::new(ahead(audio_events(
                     rate,
                     channels,
-                    session.stream_chunks("audio")?,
-                    &cuts,
-                )))
+                    chunks,
+                    cuts.clone(),
+                ))))
             },
-            || audio_events(rate, channels, chunks_of(read_stream_file(&path)?), &cuts).collect(),
+            || {
+                let chunks = chunks_of(read_stream_file(&path)?);
+                audio_events(rate, channels, chunks, cuts.clone()).collect()
+            },
         )?);
     }
     let total = sources.iter().map(|s| s.0).sum::<usize>().max(1);
@@ -550,18 +558,20 @@ fn chunks_of<C>(contents: StreamContents<C>) -> impl Iterator<Item = anyhow::Res
     contents.chunks.into_iter().map(Ok)
 }
 
-/// The events of a stream read a chunk at a time by `stream`, read twice: once to count them and check their order.
+/// The events of a stream read a chunk at a time by `stream`, after a pass over just their `times`
+/// to count them and check their order.
 /// Collected and sorted (stably, so equal times keep their order) if they're out of order,
 /// and from `read`, the whole file, if the stream is damaged: it reads past damage, where `stream` stops.
 fn in_order<'a>(
-    stream: impl Fn() -> anyhow::Result<Events<'a>>,
+    times: impl Iterator<Item = anyhow::Result<i64>>,
+    stream: impl FnOnce() -> anyhow::Result<Events<'a>>,
     read: impl FnOnce() -> anyhow::Result<Vec<(i64, Event)>>,
 ) -> anyhow::Result<Source<'a>> {
     let mut len = 0;
     let mut last = i64::MIN;
     let mut sorted = true;
-    for event in stream()? {
-        let Ok((t, _)) = event else {
+    for time in times {
+        let Ok(t) = time else {
             let mut events = read()?;
             events.sort_by_key(|(t, _)| *t);
             return Ok((events.len(), Box::new(events.into_iter())));
@@ -639,58 +649,121 @@ fn sensor_events<'a>(
     })
 }
 
-/// Audio as the app reads it: each read arrives when its last frame was recorded.
-/// A chunk whose FLAC doesn't decode is left out, as when reading the stream.
-fn audio_events<'a>(
+/// `events`, made on their own thread a little ahead of when they're asked for:
+/// decoding audio takes about as long as everything else, so the two overlap.
+fn ahead<T: Send + 'static>(
+    events: impl Iterator<Item = T> + Send + 'static,
+) -> impl Iterator<Item = T> {
+    // A few audio chunks' reads: enough to keep both busy, and little memory.
+    let (send, receive) = std::sync::mpsc::sync_channel(64);
+    let mut thread = Some(std::thread::spawn(move || {
+        for event in events {
+            // The replay stopped early.
+            if send.send(event).is_err() {
+                break;
+            }
+        }
+    }));
+    std::iter::from_fn(move || {
+        receive.recv().ok().or_else(|| {
+            // Ended: by finishing, or by a panic, which mustn't pass for the end of the audio.
+            if let Some(Err(panic)) = thread.take().map(std::thread::JoinHandle::join) {
+                std::panic::resume_unwind(panic);
+            }
+            None
+        })
+    })
+}
+
+/// Where a chunk's reads fall on the clock.
+struct AudioReads {
+    rate: u32,
+    /// The latest (frame, elapsed realtime ns) recorded, by which reads are placed.
+    clock: Option<(i64, i64)>,
+}
+
+impl AudioReads {
+    /// Takes a chunk's timestamps; whether it's wholly in a cut, so needn't be decoded (a chunk has a few seconds).
+    fn on_chunk(&mut self, chunk: &AudioChunk, cuts: &[(i64, i64)]) -> bool {
+        let Some(last) = chunk.timestamps.last() else {
+            return false;
+        };
+        self.clock = Some((last.frame_position, last.boottime_ns));
+        chunk
+            .timestamps
+            .iter()
+            .all(|t| in_cuts(cuts, t.boottime_ns))
+    }
+
+    /// When a read whose end is `end_frame` arrived.
+    fn arrived(&self, end_frame: i64) -> Option<i64> {
+        let (f0, t0) = self.clock?;
+        Some(t0 + ((end_frame - f0) as f64 / f64::from(self.rate) * 1e9) as i64)
+    }
+}
+
+/// The times of [`audio_events`], without decoding any audio: a FLAC stream's header tells its length.
+fn audio_times<'a>(
     rate: u32,
     channels: usize,
     chunks: impl Iterator<Item = anyhow::Result<AudioChunk>> + 'a,
     cuts: &'a [(i64, i64)],
-) -> impl Iterator<Item = anyhow::Result<(i64, Event)>> + 'a {
-    let mut clock: Option<(i64, i64)> = None;
+) -> impl Iterator<Item = anyhow::Result<i64>> + 'a {
+    let mut reads = AudioReads { rate, clock: None };
+    chunks.flat_map(move |chunk| {
+        let chunk = match chunk {
+            Ok(chunk) => chunk,
+            Err(e) => return vec![Err(e)],
+        };
+        if reads.on_chunk(&chunk, cuts) {
+            return Vec::new();
+        }
+        let frames = ride_session::audio_flac::frames(&chunk, channels);
+        let step = audio_read_frames(rate);
+        (0..frames)
+            .step_by(step)
+            .filter_map(|i| reads.arrived(chunk.first_frame + (i + step).min(frames) as i64))
+            .filter(|&t| !in_cuts(cuts, t))
+            .map(Ok)
+            .collect()
+    })
+}
+
+/// Audio as the app reads it: each read arrives when its last frame was recorded.
+/// A chunk whose FLAC doesn't decode is left out, as when reading the stream.
+fn audio_events(
+    rate: u32,
+    channels: usize,
+    chunks: impl Iterator<Item = anyhow::Result<AudioChunk>>,
+    cuts: Vec<(i64, i64)>,
+) -> impl Iterator<Item = anyhow::Result<(i64, Event)>> {
+    let mut reads = AudioReads { rate, clock: None };
     chunks.flat_map(move |chunk| {
         let mut chunk = match chunk {
             Ok(chunk) => chunk,
             Err(e) => return vec![Err(e)],
         };
         let mut events = Vec::new();
-        // A chunk wholly in a cut isn't decoded: its timestamps say so (a few seconds each).
-        let times = || chunk.timestamps.iter().map(|t| t.boottime_ns);
-        if times().next().is_some() && times().all(|t| in_cuts(cuts, t)) {
-            clock = chunk
-                .timestamps
-                .last()
-                .map(|t| (t.frame_position, t.boottime_ns))
-                .or(clock);
+        if reads.on_chunk(&chunk, &cuts) || !ride_session::audio_flac::restore(&mut chunk) {
             return events;
         }
-        if !ride_session::audio_flac::restore(&mut chunk) {
-            return events;
-        }
-        let timestamps: Vec<(i64, i64)> = chunk
-            .timestamps
-            .iter()
-            .map(|t| (t.frame_position, t.boottime_ns))
-            .collect();
-        clock = timestamps.last().copied().or(clock);
-        let Some((f0, t0)) = clock else {
-            return events;
-        };
         let read_frames = audio_read_frames(rate);
         let pcm = chunk.pcm();
         let frame_bytes = pcm.bytes_per_sample() * channels;
         for (i, read) in pcm.bytes().chunks(read_frames * frame_bytes).enumerate() {
             let first = chunk.first_frame + (i * read_frames) as i64;
-            let last = first + (read.len() / frame_bytes) as i64;
-            let arrived = t0 + ((last - f0) as f64 / f64::from(rate) * 1e9) as i64;
-            if in_cuts(cuts, arrived) {
+            let Some(arrived) = reads.arrived(first + (read.len() / frame_bytes) as i64) else {
+                break;
+            };
+            if in_cuts(&cuts, arrived) {
                 continue;
             }
+            // The app takes one timestamp per read.
+            let timestamp = chunk.timestamps.get(i);
             events.push(Ok((
                 arrived,
                 Event::Audio(
                     rate,
-                    // The app takes one timestamp per read.
                     Box::new(AudioSamples::from_pcm(
                         first,
                         match pcm {
@@ -698,7 +771,10 @@ fn audio_events<'a>(
                             ride_session::Pcm::F32(_) => ride_session::Pcm::F32(read),
                         },
                         channels,
-                        timestamps.get(i).copied().into_iter().collect(),
+                        timestamp
+                            .map(|t| (t.frame_position, t.boottime_ns))
+                            .into_iter()
+                            .collect(),
                     )),
                 ),
             )));

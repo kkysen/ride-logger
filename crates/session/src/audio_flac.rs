@@ -105,6 +105,22 @@ pub fn to_pcm(message: &[u8]) -> Option<Vec<u8>> {
     restore(&mut chunk).then(|| chunk.encode_to_vec())
 }
 
+/// How many frames the chunk has, without decoding it: 0 if its FLAC's header doesn't say.
+pub fn frames(chunk: &AudioChunk, channels: usize) -> usize {
+    if chunk.flac.is_empty() {
+        let pcm = chunk.pcm();
+        return pcm.bytes().len() / (pcm.bytes_per_sample() * channels);
+    }
+    // The stream's info comes first, after `fLaC` and its 4-byte header; its total is the low 36 bits
+    // of the 8 bytes after the block and frame sizes.
+    chunk
+        .flac
+        .get(18..26)
+        .filter(|_| chunk.flac.starts_with(b"fLaC"))
+        .and_then(|b| b.try_into().ok())
+        .map_or(0, |b| (u64::from_be_bytes(b) & ((1 << 36) - 1)) as usize)
+}
+
 /// Moves a decoded chunk's FLAC back into `pcm_s16le` or `pcm_f32le`; false if it doesn't decode.
 pub fn restore(chunk: &mut AudioChunk) -> bool {
     if chunk.flac.is_empty() {
@@ -208,7 +224,9 @@ mod tests {
         );
         assert_eq!(to_pcm(&flac).unwrap(), original);
         let mut c = AudioChunk::decode(flac.as_slice()).unwrap();
+        assert_eq!(frames(&c, 2), 32_000);
         assert!(restore(&mut c));
+        assert_eq!(frames(&c, 2), 32_000);
         assert!(c.pcm_s16le.is_empty() && !c.pcm_f32le.is_empty());
     }
 

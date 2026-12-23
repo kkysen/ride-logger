@@ -107,7 +107,7 @@ impl Session {
     pub fn stream_chunks<C: Message + Default>(
         &self,
         name: &str,
-    ) -> anyhow::Result<impl Iterator<Item = anyhow::Result<C>> + use<C>> {
+    ) -> anyhow::Result<impl Iterator<Item = anyhow::Result<C>> + Send + use<C>> {
         let path = self.stream_path(name);
         let mut file =
             std::fs::File::open(&path).with_context(|| format!("reading {}", path.display()))?;
@@ -115,7 +115,7 @@ impl Session {
         (&mut file)
             .take(crate::sensor_columns::header_len() as u64)
             .read_to_end(&mut start)?;
-        let mut decoder: Option<Box<dyn std::io::Read>> =
+        let mut decoder: Option<Box<dyn std::io::Read + Send>> =
             if crate::sensor_columns::is_columnar(&start) {
                 // Columns decode as a whole: read the rest and restore the content in memory.
                 file.read_to_end(&mut start)?;
