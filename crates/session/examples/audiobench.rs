@@ -36,7 +36,7 @@ fn chunks(s: &Session) -> anyhow::Result<impl Iterator<Item = anyhow::Result<Aud
     Ok(s.stream_chunks::<AudioChunk>("audio")?.map(|c| {
         let mut c = c?;
         let had_flac = !c.flac.is_empty();
-        if !ride_session::audio_flac::restore(&mut c) {
+        if !ride_session::audio_pack::restore(&mut c) {
             bail!("FLAC chunk doesn't decode");
         }
         if had_flac {

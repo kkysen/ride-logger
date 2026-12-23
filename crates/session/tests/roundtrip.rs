@@ -164,6 +164,7 @@ fn audio_stream_round_trips() {
             }],
             written_elapsed_realtime_ns: c,
             flac: Vec::new(),
+            packed: Vec::new(),
         })
         .collect();
     let mut w = StreamWriter::create(dir.path(), "audio").unwrap();

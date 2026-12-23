@@ -29,7 +29,7 @@ fn doors(path: &str) -> anyhow::Result<()> {
     let read = rate as usize / 10;
     for c in s.stream_chunks::<AudioChunk>("audio")? {
         let mut c = c?;
-        assert!(ride_session::audio_flac::restore(&mut c));
+        assert!(ride_session::audio_pack::restore(&mut c));
         let ts: Vec<(i64, i64)> = c
             .timestamps
             .iter()

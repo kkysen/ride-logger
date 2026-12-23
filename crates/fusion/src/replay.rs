@@ -399,7 +399,7 @@ pub fn replay_with_hook(
     if let Some((rate, channels)) = audio_rate.filter(|_| !options.ignore_audio)
         && session.stream_path("audio").exists()
     {
-        // Still FLAC where recompressed: each chunk is decoded once, just ahead of when it's fed.
+        // Still packed where recompressed: each chunk is decoded once, just ahead of when it's fed.
         let path = session.stream_path("audio");
         sources.push(in_order(
             audio_times(rate, channels, session.stream_chunks("audio")?, &cuts),
@@ -702,7 +702,7 @@ impl AudioReads {
     }
 }
 
-/// The times of [`audio_events`], without decoding any audio: a FLAC stream's header tells its length.
+/// The times of [`audio_events`], without decoding any audio: a packed chunk's header tells its length.
 fn audio_times<'a>(
     rate: u32,
     channels: usize,
@@ -718,7 +718,7 @@ fn audio_times<'a>(
         if reads.on_chunk(&chunk, cuts) {
             return Vec::new();
         }
-        let frames = ride_session::audio_flac::frames(&chunk, channels);
+        let frames = ride_session::audio_pack::frames(&chunk, channels);
         let step = audio_read_frames(rate);
         (0..frames)
             .step_by(step)
@@ -730,7 +730,7 @@ fn audio_times<'a>(
 }
 
 /// Audio as the app reads it: each read arrives when its last frame was recorded.
-/// A chunk whose FLAC doesn't decode is left out, as when reading the stream.
+/// A chunk that doesn't decode is left out, as when reading the stream.
 fn audio_events(
     rate: u32,
     channels: usize,
@@ -744,7 +744,7 @@ fn audio_events(
             Err(e) => return vec![Err(e)],
         };
         let mut events = Vec::new();
-        if reads.on_chunk(&chunk, &cuts) || !ride_session::audio_flac::restore(&mut chunk) {
+        if reads.on_chunk(&chunk, &cuts) || !ride_session::audio_pack::restore(&mut chunk) {
             return events;
         }
         let read_frames = audio_read_frames(rate);

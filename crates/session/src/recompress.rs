@@ -3,7 +3,7 @@
 //! The decoded content (the sequence of length-delimited chunks) is unchanged, so readers don't care.
 //! A stream is replaced only after its new file is synced and decodes to the same SHA-256 as the original;
 //! any failure, including an original that doesn't decode cleanly (e.g. a crash-truncated tail), keeps the original.
-//! Audio streams also have each chunk's PCM moved into FLAC (`crate::audio_flac`); their content is compared
+//! Audio streams also have each chunk's PCM packed (`crate::audio_pack`); their content is compared
 //! with every chunk converted back, which gives the original chunks byte for byte.
 //! Sensor streams are written in columns (`crate::sensor_columns`) where those give every chunk back byte for byte,
 //! else as plain zstd; their content is compared after decoding the columns.
@@ -26,10 +26,12 @@ use prost::Message;
 
 use crate::delimited::{MAX_MESSAGE_BYTES, read_message};
 use crate::proto::StreamKind;
-use crate::{STREAM_EXTENSION, audio_flac};
+use crate::{STREAM_EXTENSION, audio_pack};
 use sha2::{Digest, Sha256};
 
 pub const LEVEL: i32 = 19;
+/// For packed audio, which doesn't compress further.
+const PACKED_LEVEL: i32 = 1;
 /// Written into a session once every stream was handled; uploads wait for it.
 pub const MARKER: &str = ".recompressed";
 /// What the first version wrote into [`MARKER`] for a stream over its 512 MiB limit, which it left as recorded.
@@ -92,7 +94,7 @@ fn kept_hashed(reason: impl std::fmt::Display, sha256: [u8; 32]) -> Outcome {
     }
 }
 
-/// An audio stream's layout, for its FLAC.
+/// An audio stream's layout.
 #[derive(Clone, Copy, Debug)]
 pub struct Audio {
     pub channels: usize,
@@ -284,7 +286,7 @@ fn record_hashes(
 pub enum Encoding {
     /// The same content as one zstd frame.
     Plain,
-    /// Each chunk's PCM as FLAC.
+    /// Each chunk's PCM packed.
     Audio(Audio),
     /// `SensorChunk`s in columns, or plain where columns can't give them back exactly.
     Sensor,
@@ -629,8 +631,8 @@ fn write_recompressed(original: &Path, tmp: &Path, level: i32) -> io::Result<[u8
     Ok(sha.finalize().into())
 }
 
-/// Like [`write_recompressed`] for an audio stream, chunk by chunk, with each chunk's PCM as FLAC where that's
-/// lossless; returns the SHA-256 of the content with every chunk as PCM (as [`restored_digest`] computes it).
+/// Like [`write_recompressed`] for an audio stream, chunk by chunk, with each chunk's PCM packed where that's
+/// lossless: those are as small as they get, so zstd only frames them. Any others are in frames of their own, at `level`; returns the SHA-256 of the content with every chunk as PCM (as [`restored_digest`] computes it).
 fn write_audio_recompressed(
     original: &Path,
     tmp: &Path,
@@ -638,17 +640,26 @@ fn write_audio_recompressed(
     audio: Audio,
 ) -> io::Result<[u8; 32]> {
     let mut decoder = BufReader::new(decode_original(original)?);
-    let file = File::create_new(tmp)?;
-    let mut encoder = zstd::stream::write::Encoder::new(file, level)?;
-    encoder.include_checksum(true)?;
+    let frame = |file: File, packed: bool| {
+        let mut encoder =
+            zstd::stream::write::Encoder::new(file, if packed { PACKED_LEVEL } else { level })?;
+        encoder.include_checksum(true)?;
+        io::Result::Ok(encoder)
+    };
+    let mut in_packed = true;
+    let mut encoder = frame(File::create_new(tmp)?, in_packed)?;
+    let mut packer = audio_pack::Packer::default();
     let mut sha = Sha256::new();
     while let Some(message) = read_message(&mut decoder).map_err(invalid)? {
-        hash_message(
-            &mut sha,
-            audio_flac::to_pcm(&message).as_deref().unwrap_or(&message),
-        );
-        let out = audio_flac::to_flac(&message, audio.channels, audio.sample_rate_hz);
-        write_message(&mut encoder, out.as_deref().unwrap_or(&message))?;
+        let restored = audio_pack::to_pcm(&message);
+        let pcm = restored.as_deref().unwrap_or(&message);
+        hash_message(&mut sha, pcm);
+        let packed = packer.pack(pcm, audio.channels);
+        if packed.is_some() != in_packed {
+            in_packed = !in_packed;
+            encoder = frame(encoder.finish()?, in_packed)?;
+        }
+        write_message(&mut encoder, packed.as_deref().unwrap_or(&message))?;
     }
     encoder.finish()?.sync_all()?;
     Ok(sha.finalize().into())
@@ -709,14 +720,14 @@ fn columns_digest(path: &Path) -> io::Result<[u8; 32]> {
     Ok(sha.finalize().into())
 }
 
-/// SHA-256 of an audio stream's content with every FLAC chunk converted back to PCM.
+/// SHA-256 of an audio stream's content with every packed (or FLAC) chunk converted back to PCM.
 fn restored_digest(path: &Path) -> io::Result<[u8; 32]> {
     let mut decoder = BufReader::new(zstd::stream::read::Decoder::new(File::open(path)?)?);
     let mut sha = Sha256::new();
     while let Some(message) = read_message(&mut decoder)? {
         hash_message(
             &mut sha,
-            audio_flac::to_pcm(&message).as_deref().unwrap_or(&message),
+            audio_pack::to_pcm(&message).as_deref().unwrap_or(&message),
         );
     }
     Ok(sha.finalize().into())

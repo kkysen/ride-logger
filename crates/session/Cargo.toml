@@ -8,7 +8,6 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 claxon = "0.4.3"
-flacenc = "0.5.1"
 jiff.workspace = true
 prost.workspace = true
 sha2 = "0.11.1"
@@ -22,6 +21,7 @@ prost-build.workspace = true
 protox.workspace = true
 
 [dev-dependencies]
+flacenc = "0.5.1"
 prost = "0.14.4"
 tempfile.workspace = true
 zstd = "0.14.3"

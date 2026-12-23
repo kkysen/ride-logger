@@ -197,6 +197,7 @@ fn write_audio_as(dir: &Path, chunks: usize, format: Format) -> PathBuf {
             timestamps: Vec::new(),
             written_elapsed_realtime_ns: c as i64,
             flac: Vec::new(),
+            packed: Vec::new(),
         })
         .unwrap();
     }
@@ -225,7 +226,7 @@ fn audio_session(dir: &Path) {
 }
 
 #[test]
-fn audio_becomes_flac_and_reads_back_as_recorded() {
+fn audio_is_packed_and_reads_back_as_recorded() {
     let dir = tempfile::tempdir().unwrap();
     audio_session(dir.path());
     let path = write_audio(dir.path(), 5);
@@ -244,13 +245,13 @@ fn audio_becomes_flac_and_reads_back_as_recorded() {
         matches!(results[0].1, Outcome::Replaced { .. }),
         "{results:?}"
     );
-    let flac = fs::metadata(&path).unwrap().len();
-    assert!(flac < zstd_only, "{flac} >= {zstd_only}");
+    let packed = fs::metadata(&path).unwrap().len();
+    assert!(packed < zstd_only, "{packed} >= {zstd_only}");
     let raw = ride_session::read::read_stream_file::<ride_session::AudioChunk>(&path).unwrap();
     assert!(
         raw.chunks
             .iter()
-            .all(|c| c.pcm_s16le.is_empty() && !c.flac.is_empty())
+            .all(|c| c.pcm_s16le.is_empty() && !c.packed.is_empty())
     );
     let after = Session::open(dir.path())
         .unwrap()
@@ -272,7 +273,7 @@ fn audio_becomes_flac_and_reads_back_as_recorded() {
 }
 
 #[test]
-fn keeps_audio_whose_flac_is_damaged() {
+fn keeps_audio_whose_packing_is_damaged() {
     let dir = tempfile::tempdir().unwrap();
     let path = write_audio(dir.path(), 3);
     let original = fs::read(&path).unwrap();
@@ -295,7 +296,7 @@ fn keeps_audio_whose_flac_is_damaged() {
 }
 
 #[test]
-fn float_audio_of_24_bit_samples_becomes_flac_and_reads_back_as_recorded() {
+fn float_audio_of_24_bit_samples_is_packed_and_reads_back_as_recorded() {
     let dir = tempfile::tempdir().unwrap();
     audio_session(dir.path());
     let path = write_audio_as(dir.path(), 3, Format::F32From24);
@@ -313,13 +314,13 @@ fn float_audio_of_24_bit_samples_becomes_flac_and_reads_back_as_recorded() {
         matches!(results[0].1, Outcome::Replaced { .. }),
         "{results:?}"
     );
-    let flac = fs::metadata(&path).unwrap().len();
-    assert!(flac < zstd_only, "{flac} >= {zstd_only}");
+    let packed = fs::metadata(&path).unwrap().len();
+    assert!(packed < zstd_only, "{packed} >= {zstd_only}");
     let raw = ride_session::read::read_stream_file::<ride_session::AudioChunk>(&path).unwrap();
     assert!(
         raw.chunks
             .iter()
-            .all(|c| c.pcm_f32le.is_empty() && c.pcm_s16le.is_empty() && !c.flac.is_empty())
+            .all(|c| c.pcm_f32le.is_empty() && c.pcm_s16le.is_empty() && !c.packed.is_empty())
     );
     let after = Session::open(dir.path())
         .unwrap()
@@ -345,7 +346,7 @@ fn float_audio_finer_than_24_bits_stays_float_under_zstd() {
     assert!(
         raw.chunks
             .iter()
-            .all(|c| !c.pcm_f32le.is_empty() && c.flac.is_empty())
+            .all(|c| !c.pcm_f32le.is_empty() && c.packed.is_empty())
     );
     let after = Session::open(dir.path())
         .unwrap()
@@ -356,7 +357,7 @@ fn float_audio_finer_than_24_bits_stays_float_under_zstd() {
 }
 
 #[test]
-fn audio_content_sha256_is_the_same_as_pcm_and_as_flac() {
+fn audio_content_sha256_is_the_same_as_pcm_and_packed() {
     let dir = tempfile::tempdir().unwrap();
     audio_session(dir.path());
     let path = write_audio_as(dir.path(), 3, Format::F32From24);

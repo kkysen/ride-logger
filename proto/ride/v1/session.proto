@@ -426,19 +426,23 @@ message BatteryStatus {
 message AudioChunk {
   // Index of the first frame (sample per channel) in this chunk since the stream started.
   int64 first_frame = 1;
-  // As recorded; empty once post-ride recompression has moved the samples into `flac`.
+  // As recorded; empty once post-ride recompression has moved the samples into `packed` (or before that, `flac`).
   bytes pcm_s16le = 2;
   // `AudioRecord.getTimestamp` with `TIMEBASE_BOOTTIME`, to place frames on the elapsed realtime clock.
   repeated AudioTimestamp timestamps = 3;
   int64 written_elapsed_realtime_ns = 4;
-  // The same samples as one FLAC stream, bit-exact, instead of `pcm_s16le`: post-ride recompression sets it
-  // only when converting back gives the original chunk byte for byte. Readers restore the PCM from it:
+  // The same samples as one FLAC stream, bit-exact, instead of the PCM: post-ride recompression set it before
+  // there was `packed`, only when converting back gives the original chunk byte for byte. Readers restore the PCM from it:
   // a 16-bit stream into `pcm_s16le`, a 24-bit one into `pcm_f32le` (each sample k / 2^23, as Android
   // gives a 24-bit input as float), which is used only when every float is exactly that.
   bytes flac = 5;
   // `AudioFormat.ENCODING_PCM_FLOAT` as recorded, 32-bit IEEE little-endian, nominally in [-1, 1]
-  // (Android may give more); empty once moved into `flac`, or in 16-bit chunks.
+  // (Android may give more); empty once moved into `packed` or `flac`, or in 16-bit chunks.
   bytes pcm_f32le = 6;
+  // The same samples in the format of `crates/session/src/audio_codec.rs`, bit-exact, instead of the PCM,
+  // about 30% smaller than FLAC: post-ride recompression sets it only when converting back gives the original chunk
+  // byte for byte. Its header says whether they go back into `pcm_s16le` or `pcm_f32le`.
+  bytes packed = 7;
 }
 
 message AudioTimestamp {

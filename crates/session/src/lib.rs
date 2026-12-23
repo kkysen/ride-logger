@@ -1,9 +1,11 @@
 //! Reading and writing ride sessions, as described in `proto/ride/v1/session.proto`.
 
-pub mod audio_flac;
+pub mod audio_codec;
+pub mod audio_pack;
 pub mod clock;
 mod delimited;
 pub mod marks;
+mod mic_gain;
 pub mod read;
 pub mod recompress;
 pub mod sensor_columns;
@@ -56,7 +58,7 @@ impl<'a> Pcm<'a> {
 }
 
 impl AudioChunk {
-    /// The chunk's PCM, float if it has any, else 16-bit (empty if moved into `flac`).
+    /// The chunk's PCM, float if it has any, else 16-bit (empty if moved into `packed` or `flac`).
     pub fn pcm(&self) -> Pcm<'_> {
         if self.pcm_f32le.is_empty() {
             Pcm::S16(&self.pcm_s16le)
