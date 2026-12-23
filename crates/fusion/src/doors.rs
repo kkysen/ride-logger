@@ -68,37 +68,70 @@ pub struct DoorCycle {
 }
 
 /// A spectrum of a fixed window size, Hann-windowed, as power per bin.
+///
+/// For an even size, each pair of samples is one complex number to a transform of half the size,
+/// and the two real halves' spectra are told apart after it, only for the bins asked for:
+/// about half the work of a full complex transform, for the same spectrum.
 struct Spectrum {
     fft: Arc<dyn Fft<f32>>,
     window: Vec<f32>,
+    /// For an even size, `e^(-2 pi i k / n)` for each bin `k`.
+    twiddles: Option<Vec<Complex32>>,
     buf: Vec<Complex32>,
     scratch: Vec<Complex32>,
 }
 
 impl Spectrum {
     fn new(n: usize) -> Self {
-        let fft = FftPlanner::new().plan_fft_forward(n);
+        let paired = n.is_multiple_of(2);
+        let len = if paired { n / 2 } else { n };
+        let fft = FftPlanner::new().plan_fft_forward(len);
         let scratch = vec![Complex32::default(); fft.get_inplace_scratch_len()];
+        let angle = |i: usize| 2.0 * std::f64::consts::PI * i as f64 / n as f64;
         // Periodic Hann, as `scipy.signal.stft`'s default.
         let window = (0..n)
-            .map(|i| (0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / n as f64).cos()) as f32)
+            .map(|i| (0.5 - 0.5 * angle(i).cos()) as f32)
             .collect();
+        let twiddle = |k| Complex32::new(angle(k).cos() as f32, -angle(k).sin() as f32);
         Self {
             fft,
             window,
-            buf: vec![Complex32::default(); n],
+            twiddles: paired.then(|| (0..n).map(twiddle).collect()),
+            buf: vec![Complex32::default(); len],
             scratch,
         }
     }
 
-    /// Power in bins `lo..hi` of the last `n` samples.
-    fn power(&mut self, samples: impl Iterator<Item = f32>, lo: usize, hi: usize) -> Vec<f32> {
-        for ((b, s), w) in self.buf.iter_mut().zip(samples).zip(&self.window) {
-            *b = Complex32::new(s * w, 0.0);
+    /// Power in bins `lo..hi` of `samples`, as many as the window's size.
+    fn power(&mut self, samples: &[f32], lo: usize, hi: usize) -> impl Iterator<Item = f32> + '_ {
+        assert_eq!(samples.len(), self.window.len());
+        if self.twiddles.is_some() {
+            let pairs = samples
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .zip(self.window.as_chunks::<2>().0);
+            for (b, (s, w)) in self.buf.iter_mut().zip(pairs) {
+                *b = Complex32::new(s[0] * w[0], s[1] * w[1]);
+            }
+        } else {
+            for ((b, s), w) in self.buf.iter_mut().zip(samples).zip(&self.window) {
+                *b = Complex32::new(s * w, 0.0);
+            }
         }
         self.fft
             .process_with_scratch(&mut self.buf, &mut self.scratch);
-        self.buf[lo..hi].iter().map(|c| c.norm_sqr()).collect()
+        let half = self.buf.len();
+        (lo..hi).map(move |k| {
+            let Some(twiddles) = &self.twiddles else {
+                return self.buf[k].norm_sqr();
+            };
+            let a = self.buf[k % half];
+            let b = self.buf[(half - k % half) % half].conj();
+            let even = (a + b) * 0.5;
+            let odd = (a - b) * Complex32::new(0.0, -0.5);
+            (even + twiddles[k] * odd).norm_sqr()
+        })
     }
 }
 
@@ -139,7 +172,7 @@ pub struct DoorDetector {
     /// The latest (frame, elapsed realtime ns) the recorder gave, to place frames on the clock.
     clock: Option<(i64, i64)>,
     /// Recent samples, and the frame index of the first.
-    samples: VecDeque<f32>,
+    samples: Vec<f32>,
     first_frame: i64,
     /// The next frame each analysis window starts at.
     next_level_frame: i64,
@@ -191,7 +224,7 @@ impl DoorDetector {
         Self {
             rate_hz: rate,
             clock: None,
-            samples: VecDeque::new(),
+            samples: Vec::new(),
             first_frame: 0,
             next_level_frame: 0,
             next_chime_frame: 0,
@@ -271,26 +304,20 @@ impl DoorDetector {
             }
         }
         let keep_from = self.next_level_frame.min(self.next_chime_frame);
-        while self.first_frame < keep_from && !self.samples.is_empty() {
-            self.samples.pop_front();
-            self.first_frame += 1;
-        }
+        let done = usize::try_from(keep_from - self.first_frame).unwrap_or(0);
+        let done = done.min(self.samples.len());
+        self.samples.drain(..done);
+        self.first_frame += done as i64;
         out
-    }
-
-    fn window(&self, start: i64, n: usize) -> impl Iterator<Item = f32> + '_ {
-        self.samples
-            .range((start - self.first_frame) as usize..)
-            .take(n)
-            .copied()
     }
 
     fn on_level_window(&mut self, start: i64) -> Option<DoorCycle> {
         let t = self.time_of(start as f64 + self.level_window as f64 / 2.0)?;
         let (lo, hi) = self.level_bins;
         let n = self.level_window;
-        let samples: Vec<f32> = self.window(start, n).collect();
-        let p: f32 = self.level.power(samples.into_iter(), lo, hi).iter().sum();
+        let first = (start - self.first_frame) as usize;
+        let samples = &self.samples[first..first + n];
+        let p: f32 = self.level.power(samples, lo, hi).sum();
         self.levels
             .push_back((t, 10.0 * (f64::from(p) + 1e-9).log10()));
         let span = (STEP_SPAN_S * LEVEL_RATE_HZ) as usize;
@@ -349,12 +376,12 @@ impl DoorDetector {
             return;
         };
         let (lo, hi) = self.chime_range;
-        let samples: Vec<f32> = self.window(start, self.chime_window).collect();
+        let first = (start - self.first_frame) as usize;
+        let samples = &self.samples[first..first + self.chime_window];
         let db: Vec<f64> = self
             .chime
-            .power(samples.into_iter(), lo, hi)
-            .iter()
-            .map(|&p| 10.0 * (f64::from(p) + 1e-9).log10())
+            .power(samples, lo, hi)
+            .map(|p| 10.0 * (f64::from(p) + 1e-9).log10())
             .collect();
         // Each family's most prominent bin; the window counts for the family that leads.
         let mut best = [f64::NEG_INFINITY; 2];
@@ -422,6 +449,30 @@ mod tests {
                 (noise + chime) as i16
             })
             .collect()
+    }
+
+    /// Against the transform's definition, for even and odd sizes, and past the middle bin.
+    #[test]
+    fn spectrum_is_the_transform() {
+        for n in [48, 50, 45] {
+            let samples: Vec<f32> = ride(16_000)[..n].iter().map(|&s| f32::from(s)).collect();
+            let power: Vec<f32> = Spectrum::new(n).power(&samples, 0, n).collect();
+            for (k, &p) in power.iter().enumerate() {
+                let angle = |i: usize| 2.0 * std::f64::consts::PI * i as f64 / n as f64;
+                let (mut re, mut im) = (0.0, 0.0);
+                for (i, &s) in samples.iter().enumerate() {
+                    let x = f64::from(s) * (0.5 - 0.5 * angle(i).cos());
+                    re += x * angle(i * k % n).cos();
+                    im -= x * angle(i * k % n).sin();
+                }
+                let expected = re * re + im * im;
+                let error = (f64::from(p) - expected).abs();
+                assert!(
+                    error < 1e-3 * expected + 1.0,
+                    "{n}, bin {k}: {p}, {expected}"
+                );
+            }
+        }
     }
 
     #[test]
