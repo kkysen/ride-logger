@@ -197,7 +197,10 @@ fun PastRideScreen(id: String, onBack: () -> Unit) {
                     listener,
                 )
             }
-        }.onSuccess { replay = it }.onFailure {
+        }.onSuccess {
+            for (problem in it.problems) Log.w("RideLogger", "ride replay left out $problem")
+            replay = it
+        }.onFailure {
             Log.e("RideLogger", "ride replay failed", it)
             error = it.toString()
         }

@@ -50,6 +50,10 @@ pub fn gnss(session: &Session, decoded_only: bool) -> anyhow::Result<()> {
     let mut nav = Navigator::default();
     nav.decoded_only = decoded_only;
     let orbits = read_session_orbits(&session.dir)?;
+    for p in &orbits.problems {
+        eprintln!("warning: left out {p}");
+    }
+    let orbits = orbits.ephemerides;
     if decoded_only {
         println!("ignoring downloaded orbits: only the phone's navigation messages");
     } else if orbits.is_empty() {

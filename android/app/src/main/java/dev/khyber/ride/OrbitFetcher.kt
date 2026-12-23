@@ -9,6 +9,7 @@ import java.net.HttpURLConnection
 import java.net.NoRouteToHostException
 import java.net.URL
 import java.net.UnknownHostException
+import uniffi.ride_ffi.keepOrbitDownload
 import uniffi.ride_ffi.orbitFetchPlan
 import uniffi.ride_ffi.orbitRefreshMs
 
@@ -68,7 +69,10 @@ class OrbitFetcher(private val sessionDir: File) {
         }
     }
 
-    /** Downloads [url] to [to] via a temporary file; false if the server doesn't have it. */
+    /**
+     * Downloads [url] to [to] via a temporary file; false if the server doesn't have it.
+     * Rust checks that it's whole before it replaces the last one: a download can be cut short without an error here.
+     */
     private fun download(url: String, to: File): Boolean {
         val connection = URL(url).openConnection() as HttpURLConnection
         connection.connectTimeout = TIMEOUT_MS
@@ -78,7 +82,7 @@ class OrbitFetcher(private val sessionDir: File) {
             to.parentFile?.mkdirs()
             val part = File(to.path + ".part")
             connection.inputStream.use { input -> part.outputStream().use { input.copyTo(it) } }
-            if (!part.renameTo(to)) error("couldn't rename $part to $to")
+            keepOrbitDownload(part.path, to.path)
             return true
         } finally {
             connection.disconnect()

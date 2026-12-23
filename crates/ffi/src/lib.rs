@@ -403,11 +403,15 @@ impl Fusion {
     }
 
     /// Every orbit file already in a session's `orbits/` (e.g. after a restart); returns how many ephemerides.
+    /// Any that can't be read are an error, but only after adding the rest.
     pub fn add_session_orbits(&self, session_dir: String) -> Result<u32, RideError> {
-        let ephemerides =
-            ride_gnss::orbits::read_session_orbits(std::path::Path::new(&session_dir))
-                .map_err(anyhow::Error::from)?;
-        Ok(self.add_ephemerides(ephemerides))
+        let orbits = ride_gnss::orbits::read_session_orbits(std::path::Path::new(&session_dir))
+            .map_err(anyhow::Error::from)?;
+        let added = self.add_ephemerides(orbits.ephemerides);
+        if !orbits.problems.is_empty() {
+            return Err(anyhow::anyhow!("left out {}", orbits.problems.join("; ")).into());
+        }
+        Ok(added)
     }
 
     /// An encoded `GnssNavigationMessage` (as recorded).
@@ -757,11 +761,19 @@ pub fn accel_edge_color_argb(a_mps2: Option<f64>, b_mps2: Option<f64>) -> u32 {
     speed_colors::accel_color_argb(speed_colors::edge_accel(a_mps2, b_mps2))
 }
 
-/// One orbit file to try: download `url` to `path` (via `path` + `.part`, then a rename).
+/// One orbit file to try: download `url` to `path` + `.part`, then [`keep_orbit_download`] it as `path`.
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct OrbitFile {
     pub url: String,
     pub path: String,
+}
+
+/// Moves a finished orbit download from `part` to `path`, or fails and leaves both if it's damaged or cut short.
+#[uniffi::export]
+pub fn keep_orbit_download(part: String, path: String) -> Result<(), RideError> {
+    ride_gnss::orbits::keep_download(std::path::Path::new(&part), std::path::Path::new(&path))
+        .map_err(anyhow::Error::from)?;
+    Ok(())
 }
 
 /// The orbit files the live fusion needs now (`ride_gnss::orbits::fetch_plan` over the last few hours),
@@ -946,6 +958,9 @@ pub struct RideReplay {
     /// The fused path, one point a second; [`Self::track`] is the GPS fixes alone.
     #[prost(message, repeated, tag = "7")]
     pub positions: Vec<ReplayPosition>,
+    /// What was left out because it couldn't be read, and why.
+    #[prost(string, repeated, tag = "8")]
+    pub problems: Vec<String>,
 }
 
 /// A hash of the Rust that decides what a replay gives (see `build.rs`): app builds that don't change it
@@ -1049,6 +1064,7 @@ pub fn replay_session(
         .collect();
     let replay = RideReplay {
         positions,
+        problems: r.problems,
         smoothed: r.smoothed.into_iter().map(SmoothedSpeed::from).collect(),
         track,
         stops: r.stops.into_iter().map(LiveStop::from).collect(),

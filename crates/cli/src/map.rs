@@ -36,6 +36,9 @@ pub fn map(
     let points = fixes.len();
     // The app's fusion replayed over the recorded IMU, fixes, and raw GNSS, then smoothed over the whole ride.
     let replayed = replay(session)?;
+    for p in &replayed.problems {
+        eprintln!("warning: left out {p}");
+    }
     let g = &replayed.gnss;
     eprintln!(
         "raw GNSS: {} of {} epochs solved; {} ephemerides from {} navigation subframes ({} failed parity)",

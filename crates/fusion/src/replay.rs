@@ -54,6 +54,8 @@ pub struct Replay {
     pub passes: Vec<crate::fusion::Pass>,
     /// Each station the radio named: first and last named, and the station.
     pub named: Vec<(i64, i64, &'static crate::stations::Station)>,
+    /// What was left out because it couldn't be read, and why.
+    pub problems: Vec<String>,
 }
 
 pub const STATUS_EVERY_NS: i64 = 10_000_000_000;
@@ -444,7 +446,8 @@ pub fn replay_with_hook(
         session.info.start_unix_ms,
     );
     // Downloaded orbits (`just orbits`), for constellations whose navigation messages the phone missed.
-    for eph in ride_gnss::orbits::read_session_orbits(&session.dir)? {
+    let orbits = ride_gnss::orbits::read_session_orbits(&session.dir)?;
+    for eph in orbits.ephemerides {
         fusion.navigator_mut().add_ephemeris(eph);
     }
     let mut statuses = Vec::new();
@@ -540,6 +543,7 @@ pub fn replay_with_hook(
         feed_cost_ns,
         tick_cost_ns,
         live,
+        problems: orbits.problems,
     })
 }
 

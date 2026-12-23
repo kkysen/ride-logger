@@ -44,7 +44,7 @@ fn main() -> anyhow::Result<()> {
     }
     // Our own raw-Doppler speeds, solved in time order (like the replay, but every epoch, never dropped).
     let mut nav = ride_gnss::solve::Navigator::default();
-    for eph in ride_gnss::orbits::read_session_orbits(&s.dir)? {
+    for eph in ride_gnss::orbits::read_session_orbits(&s.dir)?.ephemerides {
         nav.add_ephemeris(eph);
     }
     let mut gnss: Vec<(i64, ride_session::proto::GnssMeasurementsEvent)> = Vec::new();

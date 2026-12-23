@@ -100,7 +100,7 @@ orbits session:
     cargo run -q --bin ride -- orbit-plan {{session}} | while read -r -a pairs; do \
         for ((i = 0; i < ${#pairs[@]}; i += 2)); do \
             f=${pairs[i]}; mkdir -p "$(dirname "$f")"; \
-            if curl -sfL "${pairs[i+1]}" -o "$f.part"; then mv "$f.part" "$f"; break; fi; \
+            if curl -sfL "${pairs[i+1]}" -o "$f.part" && gzip -t < "$f.part"; then mv "$f.part" "$f"; break; fi; \
             rm -f "$f.part"; \
         done; \
     done
