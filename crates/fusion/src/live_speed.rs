@@ -40,6 +40,19 @@ pub enum Sensor {
     Anchor,
 }
 
+/// Every [`Sensor`], each at its own number.
+const SENSORS: [Sensor; 9] = [
+    Sensor::Imu,
+    Sensor::GnssDoppler,
+    Sensor::GnssPosition,
+    Sensor::Stop,
+    Sensor::Doors,
+    Sensor::Walking,
+    Sensor::SpeedLimit,
+    Sensor::Car,
+    Sensor::Anchor,
+];
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Estimate {
     pub speed_mps: f64,
@@ -478,8 +491,9 @@ pub struct LiveSpeedEstimator {
     gnss_rejected: Vec<f64>,
     prev_fix: Option<Fix>,
 
-    last_used_ns: BTreeMap<Sensor, i64>,
-    rejected: BTreeMap<Sensor, u32>,
+    /// By [`Sensor`]'s number.
+    last_used_ns: [Option<i64>; SENSORS.len()],
+    rejected: [u32; SENSORS.len()],
     /// Per GNSS sensor, the last plausible speed, to check the next against [`MAX_ACCEL_MPS2`].
     speed_refs: BTreeMap<Sensor, SpeedRef>,
     /// The fastest the vehicle can go, if the mode is known to have a limit.
@@ -550,8 +564,8 @@ impl Default for LiveSpeedEstimator {
             gnss_reject_streak: 0,
             gnss_rejected: Vec::new(),
             prev_fix: None,
-            last_used_ns: BTreeMap::new(),
-            rejected: BTreeMap::new(),
+            last_used_ns: [None; SENSORS.len()],
+            rejected: [0; SENSORS.len()],
             speed_refs: BTreeMap::new(),
             max_speed_mps: None,
             backward: false,
@@ -664,12 +678,16 @@ impl LiveSpeedEstimator {
         }
 
         // World-fixed vectors seen from a rotating phone turn the other way, through the whole rotation (see
-        // [`rotate_exact`]), so directions keep their length.
-        rotate_exact(&self.omega, &mut self.gravity, dt);
+        // [`Turn::unwind`]), so directions keep their length.
+        let turn = Turn::new(&self.omega, dt);
+        turn.unwind(&mut self.gravity);
         if let Some((_, g)) = self.gyro_gravity.as_mut() {
-            rotate_exact(&self.omega, g, dt);
+            turn.unwind(g);
         }
-        self.track_frame(t_ns, [ax, ay, az], dt);
+        // Only for what's found after the fact, in the forward pass (see [`Self::on_standing`]).
+        if !self.backward {
+            self.track_frame(t_ns, [ax, ay, az], &turn, dt);
+        }
         // The travel axis is fixed to the vehicle, not the world: a curve turns the vehicle about the vertical with
         // the phone, so only the phone's tilting (rotation about horizontal axes) moves the axis in its frame.
         // A turn of the phone in hand about the vertical looks the same as a curve; GNSS re-learns the axis then.
@@ -680,21 +698,24 @@ impl LiveSpeedEstimator {
             let up = self.gravity.map(|x| x / g_norm);
             let about_up = dot(&self.omega, &up);
             if about_up.abs() > HANDLED_YAW_RAD_S {
-                self.omega
+                turn
             } else {
-                std::array::from_fn(|i| self.omega[i] - about_up * up[i])
+                let tilt = std::array::from_fn(|i| self.omega[i] - about_up * up[i]);
+                Turn::new(&tilt, dt)
             }
         } else {
-            self.omega
+            turn
         };
-        rotate_exact(&tilting, &mut self.axis, dt);
-        rotate_exact(&tilting, &mut self.axis_mean, dt);
-        rotate_exact(&tilting, &mut self.axis_cross, dt);
-        rotate_exact(&tilting, &mut self.h_since_gnss, dt);
-        self.rotate_cov(&tilting, dt);
+        tilting.unwind(&mut self.axis);
+        tilting.unwind(&mut self.axis_cross);
+        tilting.unwind(&mut self.h_since_gnss);
+        // The spread is for the axis before GNSS gives it (see [`Self::update_axis`]), and it never goes back.
+        if !self.axis_from_gnss {
+            tilting.unwind(&mut self.axis_mean);
+            self.rotate_cov(&tilting);
+        }
         let gnss_recent = self.gnss_recent(t_ns);
-        let w = norm(&self.omega);
-        self.turning += (1.0 - (-dt / HANDLED_TAU_S).exp()) * (w - self.turning);
+        self.turning += (1.0 - (-dt / HANDLED_TAU_S).exp()) * (turn.rate - self.turning);
         let tau = if still {
             GRAVITY_TAU_STILL_S
         } else if !self.initialized && self.turning > HANDLED_RAD_S {
@@ -913,8 +934,8 @@ impl LiveSpeedEstimator {
     }
 
     /// Carries the phone's attitude through `omega dt` and adds the accelerometer sample to its integral in that frame.
-    fn track_frame(&mut self, t_ns: i64, a: [f64; 3], dt: f64) {
-        let r = rotation(&self.omega, dt);
+    fn track_frame(&mut self, t_ns: i64, a: [f64; 3], turn: &Turn, dt: f64) {
+        let r = turn.matrix();
         let q = self.frame;
         self.frame = std::array::from_fn(|k| {
             let (i, j) = (k / 3, k % 3);
@@ -1135,7 +1156,7 @@ impl LiveSpeedEstimator {
         let y = z - self.b;
         let s = self.p11 + r;
         if y * y > GATE_SIGMA * GATE_SIGMA * s {
-            *self.rejected.entry(sensor).or_default() += 1;
+            self.rejected[sensor as usize] += 1;
             return;
         }
         let k0 = self.p01 / s;
@@ -1200,7 +1221,7 @@ impl LiveSpeedEstimator {
             Sensor::Walking,
         ]
         .iter()
-        .filter_map(|s| self.last_used_ns.get(s).copied())
+        .filter_map(|&s| self.last_used_ns[s as usize])
         .max()
     }
 
@@ -1294,16 +1315,21 @@ impl LiveSpeedEstimator {
         Estimate {
             speed_mps: self.v.abs(),
             sigma_mps: self.p00.max(0.0).sqrt(),
-            sensors: self
-                .last_used_ns
-                .iter()
-                .filter(|&(_, &t)| ((now_ns - t) as f64 * 1e-9) < RECENT_S)
-                .map(|(&s, _)| s)
+            sensors: SENSORS
+                .into_iter()
+                .filter(|&s| {
+                    self.last_used_ns[s as usize]
+                        .is_some_and(|t| ((now_ns - t) as f64 * 1e-9) < RECENT_S)
+                })
                 .collect(),
             stopped: self.stopped,
             since_gnss_s: (self.last_gnss_ns != 0)
                 .then(|| (now_ns - self.last_gnss_ns) as f64 * 1e-9),
-            rejected: self.rejected.clone(),
+            rejected: SENSORS
+                .into_iter()
+                .map(|s| (s, self.rejected[s as usize]))
+                .filter(|&(_, n)| n > 0)
+                .collect(),
             initialized: self.initialized,
             accel_mps2: self.accel,
             max_speed_mps: self.max_speed_mps,
@@ -1347,12 +1373,12 @@ impl LiveSpeedEstimator {
     /// GNSS measures speed magnitude; the filter's speed is signed along the axis, so match the sign.
     fn measure_speed_magnitude(&mut self, speed: f64, sigma: f64, sensor: Sensor, t_ns: i64) {
         if !(0.0..=MAX_SPEED_MPS).contains(&speed) || !sigma.is_finite() {
-            *self.rejected.entry(sensor).or_default() += 1;
+            self.rejected[sensor as usize] += 1;
             return;
         }
         self.latest_gnss = Some((t_ns, speed, sigma));
         if !self.plausible_change(sensor, t_ns, speed, sigma) {
-            *self.rejected.entry(sensor).or_default() += 1;
+            self.rejected[sensor as usize] += 1;
             return;
         }
         // Within what the vehicle reaches from the last plausible GNSS speed, by `GNSS_REACH_MPS2`.
@@ -1641,7 +1667,7 @@ impl LiveSpeedEstimator {
     fn update(&mut self, z: f64, r: f64, sensor: Sensor, t_ns: i64) -> bool {
         let y = z - self.v;
         if y * y > GATE_SIGMA * GATE_SIGMA * (self.p00 + r) {
-            *self.rejected.entry(sensor).or_default() += 1;
+            self.rejected[sensor as usize] += 1;
             return false;
         }
         self.update_ungated(z, r, sensor, t_ns);
@@ -1687,7 +1713,7 @@ impl LiveSpeedEstimator {
     }
 
     fn mark_used(&mut self, sensor: Sensor, t_ns: i64) {
-        self.last_used_ns.insert(sensor, t_ns);
+        self.last_used_ns[sensor as usize] = Some(t_ns);
         // A stop or a GNSS speed (a GNSS restart sets it outright) says where the speed is,
         // so the train's ceiling starts again from there; walking can happen in a moving car, so it doesn't.
         match sensor {
@@ -1706,9 +1732,9 @@ impl LiveSpeedEstimator {
     }
 
     /// The axis covariance, world-fixed, seen from the phone turned through `o dt` by `R`: `C' = R^T C R`, exactly
-    /// (see [`rotate_exact`]).
-    fn rotate_cov(&mut self, o: &[f64; 3], dt: f64) {
-        let r = rotation(o, dt);
+    /// (see [`Turn::unwind`]).
+    fn rotate_cov(&mut self, turn: &Turn) {
+        let r = turn.matrix();
         let c = self.cov;
         let cr: [f64; 9] =
             std::array::from_fn(|k| (0..3).map(|m| c[k / 3 * 3 + m] * r[m * 3 + k % 3]).sum());
@@ -1785,45 +1811,72 @@ impl LiveSpeedEstimator {
     }
 }
 
-/// Turns a world-fixed vector seen from the phone through the whole rotation `omega dt` (Rodrigues' formula).
-/// It keeps the vector's length, as a first-order step (`v - omega x v dt`) doesn't: that grew it by
-/// `(omega dt)^2 / 2` a sample, and with the phone in a hand, the GNSS-learned travel axis (renormalized only when
-/// GNSS re-learns it) grew to 4 times its length over 15 minutes, multiplying the acceleration along it by as much:
-/// the live speed ran to over 100 mph walking at 3.5 mph (`20261109-125025`, item 43).
-fn rotate_exact(omega: &[f64; 3], v: &mut [f64; 3], dt: f64) {
-    let w = norm(omega);
-    if w < 1e-12 {
-        return;
-    }
-    let k = omega.map(|x| x / w);
-    let (sin, cos) = (w * dt).sin_cos();
-    let k_x_v = cross(&k, v);
-    let k_v = dot(&k, v);
-    for i in 0..3 {
-        v[i] = v[i] * cos - k_x_v[i] * sin + k[i] * k_v * (1.0 - cos);
-    }
+/// The phone's rotation through `omega dt`, its axis, sine, and cosine worked out once for all it turns.
+#[derive(Clone, Copy, Debug)]
+struct Turn {
+    /// `|omega|` (rad/s).
+    rate: f64,
+    axis: [f64; 3],
+    sin: f64,
+    cos: f64,
+    /// Too slow to turn anything.
+    still: bool,
 }
 
-/// The phone's own rotation through `omega dt` as a matrix (row-major), by Rodrigues' formula.
-fn rotation(omega: &[f64; 3], dt: f64) -> [f64; 9] {
-    let w = norm(omega);
-    if w < 1e-12 {
-        return [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+impl Turn {
+    fn new(omega: &[f64; 3], dt: f64) -> Self {
+        let rate = norm(omega);
+        let still = rate < 1e-12;
+        let (sin, cos) = if still {
+            (0.0, 1.0)
+        } else {
+            (rate * dt).sin_cos()
+        };
+        Self {
+            rate,
+            axis: omega.map(|x| x / rate),
+            sin,
+            cos,
+            still,
+        }
     }
-    let [x, y, z] = omega.map(|o| o / w);
-    let (s, c) = (w * dt).sin_cos();
-    let t = 1.0 - c;
-    [
-        c + x * x * t,
-        x * y * t - z * s,
-        x * z * t + y * s,
-        y * x * t + z * s,
-        c + y * y * t,
-        y * z * t - x * s,
-        z * x * t - y * s,
-        z * y * t + x * s,
-        c + z * z * t,
-    ]
+
+    /// Turns a world-fixed vector seen from the phone through the whole rotation (Rodrigues' formula).
+    /// It keeps the vector's length, as a first-order step (`v - omega x v dt`) doesn't: that grew it by
+    /// `(omega dt)^2 / 2` a sample, and with the phone in a hand, the GNSS-learned travel axis (renormalized only when
+    /// GNSS re-learns it) grew to 4 times its length over 15 minutes, multiplying the acceleration along it by as
+    /// much: the live speed ran to over 100 mph walking at 3.5 mph (`20261109-125025`, item 43).
+    fn unwind(&self, v: &mut [f64; 3]) {
+        if self.still {
+            return;
+        }
+        let k = self.axis;
+        let k_x_v = cross(&k, v);
+        let k_v = dot(&k, v);
+        for i in 0..3 {
+            v[i] = v[i] * self.cos - k_x_v[i] * self.sin + k[i] * k_v * (1.0 - self.cos);
+        }
+    }
+
+    /// The phone's own rotation as a matrix (row-major), by Rodrigues' formula.
+    fn matrix(&self) -> [f64; 9] {
+        if self.still {
+            return [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+        }
+        let ([x, y, z], s, c) = (self.axis, self.sin, self.cos);
+        let t = 1.0 - c;
+        [
+            c + x * x * t,
+            x * y * t - z * s,
+            x * z * t + y * s,
+            y * x * t + z * s,
+            c + y * y * t,
+            y * z * t - x * s,
+            z * x * t - y * s,
+            z * y * t + x * s,
+            c + z * z * t,
+        ]
+    }
 }
 
 fn cross(a: &[f64; 3], b: &[f64; 3]) -> [f64; 3] {
@@ -1904,8 +1957,9 @@ mod tests {
                 2.0 * (1.3 * s).cos(),
                 1.5 * (0.7 * s).sin(),
             ];
-            rotate_exact(&omega, &mut axis, dt);
-            e.rotate_cov(&omega, dt);
+            let turn = Turn::new(&omega, dt);
+            turn.unwind(&mut axis);
+            e.rotate_cov(&turn);
         }
         assert!((norm(&axis) - 1.0).abs() < 1e-9, "{}", norm(&axis));
         let outer: [f64; 9] = std::array::from_fn(|k| axis[k / 3] * axis[k % 3]);
