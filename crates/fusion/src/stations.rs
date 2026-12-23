@@ -2,6 +2,7 @@
 //! (the cell registered as the rider tagged each station across rides, with the MTA's position for it).
 //! A station keeps its cell across rides while stopped; at speed, tunnel handovers can shift it by a station.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -181,6 +182,38 @@ pub(crate) fn all() -> &'static [Station] {
     })
 }
 
+/// A list worked out from a listed station alone, once per station: what's near it takes a scan of every other,
+/// and matching trips asks for each of the rider's stops, for every trip, at every status.
+pub(crate) struct PerStation<T: 'static> {
+    of: OnceLock<Vec<OnceLock<Vec<T>>>>,
+    make: fn(&Station) -> Vec<T>,
+}
+
+impl<T: Clone> PerStation<T> {
+    pub(crate) const fn new(make: fn(&Station) -> Vec<T>) -> Self {
+        Self {
+            of: OnceLock::new(),
+            make,
+        }
+    }
+
+    /// `station`'s, kept if it's one of [`all`] itself; worked out again for any other (a copy, or a tagged cell's).
+    pub(crate) fn get(&'static self, station: &Station) -> Cow<'static, [T]> {
+        let all = all();
+        let from_start = std::ptr::from_ref(station)
+            .addr()
+            .wrapping_sub(all.as_ptr().addr());
+        let i = from_start / size_of::<Station>();
+        if !all.get(i).is_some_and(|s| std::ptr::eq(s, station)) {
+            return Cow::Owned((self.make)(station));
+        }
+        let of = self
+            .of
+            .get_or_init(|| all.iter().map(|_| OnceLock::new()).collect());
+        Cow::Borrowed(of[i].get_or_init(|| (self.make)(station)))
+    }
+}
+
 /// The station nearest a point, and how far it is (m).
 pub fn nearest(lat: f64, lon: f64) -> Option<(&'static Station, f64)> {
     all()
@@ -207,10 +240,16 @@ pub fn on_lines(station: &'static Station, lines: &[String]) -> &'static Station
 }
 
 /// Every line of a station's complex: what the rider may take next from it.
-pub fn complex_lines(station: &Station) -> Vec<String> {
+pub fn complex_lines(station: &Station) -> Cow<'static, [String]> {
+    static LINES: PerStation<String> = PerStation::new(|s| lines_within(s, COMPLEX_M));
+    LINES.get(station)
+}
+
+/// The lines of every listed station within `m` meters of `station`, and its own.
+fn lines_within(station: &Station, m: f64) -> Vec<String> {
     let mut lines: Vec<String> = all()
         .iter()
-        .filter(|s| meters((station.lat, station.lon), (s.lat, s.lon)) <= COMPLEX_M)
+        .filter(|s| meters((station.lat, station.lon), (s.lat, s.lon)) <= m)
         .flat_map(|s| s.lines.iter().cloned())
         .chain(station.lines.iter().cloned())
         .collect();
@@ -221,16 +260,9 @@ pub fn complex_lines(station: &Station) -> Vec<String> {
 
 /// The lines of `station` and of any other listed at the same spot: the MTA lists some platforms apart
 /// at one position (Queensboro Plaza's 7 and N/W), so a stop named at one may be at the other.
-pub fn same_spot_lines(station: &Station) -> Vec<String> {
-    let mut lines: Vec<String> = all()
-        .iter()
-        .filter(|s| meters((station.lat, station.lon), (s.lat, s.lon)) <= SAME_SPOT_M)
-        .flat_map(|s| s.lines.iter().cloned())
-        .chain(station.lines.iter().cloned())
-        .collect();
-    lines.sort_by(|a, b| line_order(a).cmp(&line_order(b)));
-    lines.dedup();
-    lines
+pub fn same_spot_lines(station: &Station) -> Cow<'static, [String]> {
+    static LINES: PerStation<String> = PerStation::new(|s| lines_within(s, SAME_SPOT_M));
+    LINES.get(station)
 }
 
 /// How close (m) two listed stations are to be at one spot (see [`same_spot_lines`]).
@@ -329,7 +361,10 @@ mod tests {
             .iter()
             .find(|s| s.name == "14 St-Union Sq" && s.lines == ["L"])
             .unwrap();
-        assert_eq!(complex_lines(l), ["4", "5", "6", "L", "N", "Q", "R", "W"]);
+        assert_eq!(*complex_lines(l), ["4", "5", "6", "L", "N", "Q", "R", "W"]);
+        // Kept for a listed station, and the same for a copy of one.
+        assert!(matches!(complex_lines(l), Cow::Borrowed(_)));
+        assert_eq!(complex_lines(&l.clone()), complex_lines(l));
     }
 
     #[test]

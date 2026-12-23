@@ -1268,7 +1268,7 @@ impl Fusion {
         }
         let passed: Vec<String> = passes
             .iter()
-            .flat_map(|p| stations::same_spot_lines(p.station))
+            .flat_map(|p| stations::same_spot_lines(p.station).into_owned())
             .collect();
         let left = |lines: &[String]| -> Vec<String> {
             lines
@@ -1293,12 +1293,13 @@ impl Fusion {
         let first = passes.first()?;
         let passed: Vec<String> = passes
             .iter()
-            .flat_map(|p| stations::same_spot_lines(p.station))
+            .flat_map(|p| stations::same_spot_lines(p.station).into_owned())
             .collect();
         let changed: Vec<String> =
             stations::same_spot_lines(self.stop_station_before(first.first_ns, from)?)
-                .into_iter()
+                .iter()
                 .filter(|l| !passed.contains(l))
+                .cloned()
                 .collect();
         (!changed.is_empty()).then_some(changed)
     }
@@ -1666,7 +1667,7 @@ impl Fusion {
             None if riding_here.is_some() => riding_here.clone().unwrap_or_default(),
             None if transfer_s.is_some() => station
                 .as_ref()
-                .map(stations::complex_lines)
+                .map(|s| stations::complex_lines(s).into_owned())
                 .unwrap_or_default(),
             None => station
                 .as_ref()

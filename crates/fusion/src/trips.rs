@@ -3,12 +3,13 @@
 //! `python/experiments/actual_trips.py`, but live. The feeds only list a trip's stops still ahead of it,
 //! so each stop's last prediction is kept once it drops out: by then it's within a poll (30 s) of what happened.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use ride_session::transit_realtime::FeedMessage;
 
-use crate::stations::{Station, meters};
+use crate::stations::{PerStation, Station, meters};
 
 /// The GTFS parent stations (`data/mta/gtfs/stops.txt`, `location_type` 1): stop ID and position.
 const GTFS_STOPS: &str = include_str!("../data/gtfs_stops.csv");
@@ -66,22 +67,24 @@ fn stop_position(id: &str) -> Option<(f64, f64)> {
 }
 
 /// The GTFS parent stop IDs of a station.
-pub fn stop_ids(station: &Station) -> Vec<&'static str> {
-    gtfs_stops()
-        .iter()
-        .filter(|(_, lat, lon)| meters((station.lat, station.lon), (*lat, *lon)) <= NEAR_M)
-        .map(|(id, _, _)| id.as_str())
-        .collect()
+pub fn stop_ids(station: &Station) -> Cow<'static, [&'static str]> {
+    static IDS: PerStation<&'static str> = PerStation::new(|s| stop_ids_within(s, NEAR_M));
+    IDS.get(station)
 }
 
 /// How close (m) a GTFS stop is to the MTA's station to be that platform itself (they're listed at one spot).
 const OWN_M: f64 = 1.0;
 
 /// The GTFS stop IDs of the station's own platform, not the rest of its complex.
-fn own_stop_ids(station: &Station) -> Vec<&'static str> {
+fn own_stop_ids(station: &Station) -> Cow<'static, [&'static str]> {
+    static IDS: PerStation<&'static str> = PerStation::new(|s| stop_ids_within(s, OWN_M));
+    IDS.get(station)
+}
+
+fn stop_ids_within(station: &Station, m: f64) -> Vec<&'static str> {
     gtfs_stops()
         .iter()
-        .filter(|(_, lat, lon)| meters((station.lat, station.lon), (*lat, *lon)) <= OWN_M)
+        .filter(|(_, lat, lon)| meters((station.lat, station.lon), (*lat, *lon)) <= m)
         .map(|(id, _, _)| id.as_str())
         .collect()
 }
@@ -143,7 +146,10 @@ pub fn trip_stops(feed: &FeedMessage) -> Vec<TripStop> {
 
 /// A rider's stop as matched: its complex's and its own platform's stop IDs, stopped and departed (unix s),
 /// and the lines listed at its spot.
-type Stop<'a> = (Vec<&'a str>, Vec<&'a str>, i64, i64, Vec<String>);
+type Stop = (Ids, Ids, i64, i64, Cow<'static, [String]>);
+
+/// A station's stop IDs.
+type Ids = Cow<'static, [&'static str]>;
 
 #[derive(Clone, Debug, Default)]
 struct Trip {
@@ -366,8 +372,8 @@ impl Trips {
         let (trip, offset) = (self.trips.get(trip_id)?, self.offset_ns?);
         let elapsed = |s: i64| s * 1_000_000_000 - offset;
         let (id, &(_, departed)) = stop_ids(station)
-            .into_iter()
-            .filter_map(|id| Some((id, trip.stops.get(id)?)))
+            .iter()
+            .filter_map(|&id| Some((id, trip.stops.get(id)?)))
             .min_by_key(|(_, (a, _))| *a)?;
         Some((elapsed(departed), trip.dropped.get(id).map(|&s| elapsed(s))))
     }
@@ -516,7 +522,7 @@ impl Trips {
         // The feeds often no longer list a stop passed before the first poll, so a line that doesn't stop at one
         // of the rider's stations at all could match the rest: the 7, at Queensboro Plaza then too,
         // with the N/W boarded at Broadway before (Tue Nov 3, 6:10 pm).
-        let own: Vec<Vec<&str>> = stops.iter().map(|s| own_stop_ids(s.station)).collect();
+        let own: Vec<Ids> = stops.iter().map(|s| own_stop_ids(s.station)).collect();
         let lists_own =
             |trip: &Trip, own: &[&str]| own.iter().any(|id| trip.stops.contains_key(*id));
         // Whether the trip ran through the stop's station then.
@@ -958,7 +964,7 @@ mod tests {
 
     #[test]
     fn station_has_its_gtfs_stops() {
-        assert_eq!(stop_ids(station("Cathedral Pkwy (110 St)")), ["118"]);
+        assert_eq!(*stop_ids(station("Cathedral Pkwy (110 St)")), ["118"]);
         assert_eq!(line_of_route("7X"), "7");
         assert_eq!(line_of_route("GS"), "GS");
     }
