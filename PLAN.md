@@ -1883,6 +1883,11 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
     Left: that ride has no usable orbits, so none of its 2,154 raw GNSS epochs solve; `just orbits` can download the day's complete file.
 59. The app's version shown as in Scramble (rider, 2026-12-23: "have the version displayed like it is in scramble with the date and time").
     Done (`ac17044`, not yet on the phone, not seen on a screen): a tap on the version opens its commit, linked to GitHub, and the commit's date and time.
+60. The name and icon (rider, 2026-12-24).
+    Done: the GitHub repo is `kkysen/ride-logger`, like the app's name; the app ID stays `dev.khyber.ride`.
+    Done (`f1ac9cf`, not yet on the phone): the icon is a train on a record button, which the rider picked
+    over trains with speed curves ("they look like tunnels or hills and no sense of recording").
+    Left: move the laptop's folder to `~/work/ride-logger`, with its worktrees, Claude's notes, and the T3 Code project.
 
 ## Future: flights
 - Same logger, in airplane mode: GNSS is receive-only and usually keeps working; needs a window seat, expect weak signal and gaps.
