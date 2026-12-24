@@ -1859,7 +1859,7 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
     (cars 4051 to 4054), which must read as walking on the train, not a walk off or a stop.
 57. Speed, energy, and audio storage (rider, 2026-12-23: "massively optimizing the code", "optimize for energy usage somewhat",
     "optimize storage better, especially for the huge audio files").
-    Done on the PC (2026-12-23, `4157626` to `132dcde`), not yet on the phone:
+    Done (2026-12-23, `4157626` to `132dcde`), on the phone in 0.1.28 (installed 2026-12-24):
     - A past ride's replay (Mon Nov 16, 1:53 pm, 45:00): 15.7 s to 4.8 s, with identical results.
     - The same ride live: 116.6 s to 28.8 s. The live smoothing stops going back once it stops changing,
       so its speeds differ a little from before (0.0085 m/s on average); every other output is identical.
@@ -1878,16 +1878,45 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
     - Live smoothing is most of the live cost: up to 34 ms a second of ride on the PC (Thu Oct 22, `20261022-002914`).
 58. A ride that can't be replayed (found 2026-12-23): Sun Nov 15, 2:08 pm fails with "incomplete deflate stream".
     Its downloaded orbit file (`orbits/BRDC00WRD_S_20263190000_01D_MN.rnx.gz`) is cut short, and `read_session_orbits` fails the whole replay on it.
-    Done (`3cc3890`, not yet on the phone): a bad orbit file is reported and left out, and that ride replays.
+    Done (`3cc3890`, on the phone in 0.1.28): a bad orbit file is reported and left out, and that ride replays.
     The app did keep partial downloads if they ended without an error; now each is checked to be whole before it replaces the last one.
     Left: that ride has no usable orbits, so none of its 2,154 raw GNSS epochs solve; `just orbits` can download the day's complete file.
 59. The app's version shown as in Scramble (rider, 2026-12-23: "have the version displayed like it is in scramble with the date and time").
-    Done (`ac17044`, not yet on the phone, not seen on a screen): a tap on the version opens its commit, linked to GitHub, and the commit's date and time.
+    Done (`ac17044`, on the phone in 0.1.28, not seen on a screen): a tap on the version opens its commit, linked to GitHub, and the commit's date and time.
 60. The name and icon (rider, 2026-12-24).
     Done: the GitHub repo is `kkysen/ride-logger`, like the app's name; the app ID stays `dev.khyber.ride`.
-    Done (`f1ac9cf`, not yet on the phone): the icon is a train on a record button, which the rider picked
+    Done (`f1ac9cf`, on the phone in 0.1.28): the icon is a train on a record button, which the rider picked
     over trains with speed curves ("they look like tunnels or hills and no sense of recording").
     Left: move the laptop's folder to `~/work/ride-logger`, with its worktrees, Claude's notes, and the T3 Code project.
+61. "how does 191 St have gnss?" (Wed Dec 23, 5:33 pm, at 5:45:54 pm, on the 1). Looked into (2026-12-24): it doesn't; the phone was guessing.
+    The last satellite measurements were at 5:44:31 pm, just past Dyckman St; from 5:44:34 pm none were used in a fix, and at 191 St none were heard.
+    The phone kept giving `gps` fixes for 107 s more, until 5:46:20 pm, by dead reckoning:
+    their accuracy grew by a steady 5 m a second, ±12 m to ±533 m, and the speed's from ±1.6 to ±27 m/s.
+    They still slowed to 0 at 191 St and sped up as the train left, so they follow the phone's motion sensors (inferred; Android doesn't say).
+    They stood about 135 m short of the station; Android's own (fused) location was within about 50 m there, at ±19 to 62 m.
+    It's the longest such stretch on a moving train in any ride (`coasted.rs`, `satdump.rs`, scratch): the others last 10 to 51 s.
+    Why this one lasted so long isn't known; entering the tunnel after 125 St on the same ride, the fixes stopped at once.
+    They can be badly wrong: 65 to 71 mph under the East River
+    (Sat Nov 7, 5:59 pm, at 6:11 pm; Mon Nov 9, 4:16 pm, at 4:27 pm).
+    To fix: the app counts any `gps` fix as GNSS, so it showed "GNSS: live", and the status said above ground until 5:46:38 pm.
+    A fix with no satellite measured in the last few seconds shouldn't count as GNSS
+    (for "GNSS: live", above ground, or GNSS winning over the IMU); it may still help as a weak guess, with its own accuracy.
+62. Stops with no station above ground (rider, 2026-12-24: "a bunch of stops seemed to be missed in the graph (it just says stop)").
+    On Wed Dec 23, 5:33 pm: 231 St, Marble Hill-225 St, 215 St, and 207 St, replayed the same.
+    Found, not fixed: a stop is decided 40 s after it, and `on_train_stop` names it by where the train is then, not where it stopped.
+    By then the train has left, over 100 m away, so nothing is named, though the status had each station right.
+    238 St and Dyckman St were named only because the train was still near.
+    Underground it works because the last station named lingers.
+    To fix: name the stop from `station_history` around `stopped_ns` (`station_at`), and rescore the station names over all rides.
+63. 168 St's departure missed, and so 157 St (rider, 2026-12-24: "at 168 St, it didn't notice I left, and so missed 157 St").
+    Wed Dec 23, 5:33 pm, replayed the same: 168 St's stop lasts from 5:49:13 pm to 5:51:23 pm, 130 s, and 157 St has no stop.
+    Found, not fixed, two causes:
+    - The departure from 168 St was felt (5:49:38 pm, as tapped), but 168 St's door closing wasn't heard.
+      `stop_records` then takes the next closing heard, 157 St's, as 168 St's, and only looks for a departure after it.
+      A closing after a departure, with another station named since, should be another stop's.
+    - The stop at 157 St (tapped 5:51:00 pm) wasn't found by its lurch: the live speed only fell to 2.8 mph.
+      The doors there were heard (closed 5:51:23 pm) and the radio named 157 St, enough to add the stop without the lurch.
+    The rides of Sat Dec 19, 7:52 pm and Sun Dec 20, 3:07 am, pulled with this one, have no notes (car 1862 is tagged on the second).
 
 ## Future: flights
 - Same logger, in airplane mode: GNSS is receive-only and usually keeps working; needs a window seat, expect weak signal and gaps.
