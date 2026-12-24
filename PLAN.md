@@ -1898,24 +1898,35 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
     Why this one lasted so long isn't known; entering the tunnel after 125 St on the same ride, the fixes stopped at once.
     They can be badly wrong: 65 to 71 mph under the East River
     (Sat Nov 7, 5:59 pm, at 6:11 pm; Mon Nov 9, 4:16 pm, at 4:27 pm).
-    To fix: the app counts any `gps` fix as GNSS, so it showed "GNSS: live", and the status said above ground until 5:46:38 pm.
-    A fix with no satellite measured in the last few seconds shouldn't count as GNSS
-    (for "GNSS: live", above ground, or GNSS winning over the IMU); it may still help as a weak guess, with its own accuracy.
+    The app counted any `gps` fix as GNSS, so it showed "GNSS: live", and the status said above ground until 5:46:38 pm.
+    The rider (2026-12-24): check for the growing error and the missing satellites; the phone's guess is fine as one part of the fusion,
+    with its error accounted for like every sensor's.
+    Done (`4138c3d`, in 0.1.29): `satellites.rs` tells such fixes, and they're weighed by their own error but aren't GNSS
+    ("dead reckoned" among the sensors shown). That ride goes underground at 5:44:48 pm.
+    Seconds the live speed is over a satellite fix by 10 mph, all sessions, all three fixes together: 160 to 156 of 58,775.
 62. Stops with no station above ground (rider, 2026-12-24: "a bunch of stops seemed to be missed in the graph (it just says stop)").
     On Wed Dec 23, 5:33 pm: 231 St, Marble Hill-225 St, 215 St, and 207 St, replayed the same.
-    Found, not fixed: a stop is decided 40 s after it, and `on_train_stop` names it by where the train is then, not where it stopped.
+    A stop is decided 40 s after it, and `on_train_stop` named it by where the train is then, not where it stopped.
     By then the train has left, over 100 m away, so nothing is named, though the status had each station right.
     238 St and Dyckman St were named only because the train was still near.
     Underground it works because the last station named lingers.
-    To fix: name the stop from `station_history` around `stopped_ns` (`station_at`), and rescore the station names over all rides.
+    Done (`db5867b`, in 0.1.29): named by the station named 20 s into the stop, or at its departure if sooner.
+    With item 63, over all 84 sessions, 396 of the 518 tapped stops are found with a name, from 313; the 2 up the Concourse line
+    (Tue Oct 27, 10:04 pm) has all of its names.
+    Left: 39 Av-Dutch Kills is named 36 St now (Mon Nov 23, 2:47 pm), another line's station 400 m away:
+    the riding line should choose between stations that near.
 63. 168 St's departure missed, and so 157 St (rider, 2026-12-24: "at 168 St, it didn't notice I left, and so missed 157 St").
     Wed Dec 23, 5:33 pm, replayed the same: 168 St's stop lasts from 5:49:13 pm to 5:51:23 pm, 130 s, and 157 St has no stop.
-    Found, not fixed, two causes:
+    Two causes:
     - The departure from 168 St was felt (5:49:38 pm, as tapped), but 168 St's door closing wasn't heard.
       `stop_records` then takes the next closing heard, 157 St's, as 168 St's, and only looks for a departure after it.
-      A closing after a departure, with another station named since, should be another stop's.
+      Done (`5139e43`, in 0.1.29): a closing after a departure, with another station named since, is another stop's.
     - The stop at 157 St (tapped 5:51:00 pm) wasn't found by its lurch: the live speed only fell to 2.8 mph.
       The doors there were heard (closed 5:51:23 pm) and the radio named 157 St, enough to add the stop without the lurch.
+      Done (`5139e43`, in 0.1.29): 41 more stops found so over all sessions, 40 confirmed by taps
+      (59 St-Columbus Circle on Sun Nov 1, 1:50 am, had none near); 416 of the 518 tapped are found, from 381.
+    Left: such a stop shows only about a minute after its closing, and 4 of the 41 are timed 20 to 55 s late
+    (long dwells, whose opening isn't used). Live speed over the legs is about the same: within 0.7 to 1.3 of the track 127 to 122 of 265.
     The rides of Sat Dec 19, 7:52 pm and Sun Dec 20, 3:07 am, pulled with this one, have no notes (car 1862 is tagged on the second).
 
 ## Future: flights
