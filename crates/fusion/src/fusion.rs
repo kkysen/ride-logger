@@ -182,6 +182,14 @@ const PLATFORM_LAST_S: f64 = 8.0;
 const MISSED_STOP_WALK_WINDOWS: usize = 6;
 const MISSED_STOP_LOOKBACK_S: f64 = 60.0;
 const ALIGHT_AFTER_STOP_S: f64 = 6.0;
+/// A stop the lurch detector missed, found from its doors (see [`Fusion::stops_by_doors`]): with no stop found from
+/// this long (s) before the closing to the departure, the closing heard at most this late (s) for the departure,
+/// the stop this long (s) before the opening heard (the rider's taps: 1.9 to 5.2 s), but openings are often heard early,
+/// so at most this long (s) before the closing: the median of the taps at 15 such stops (7 to 22 s).
+const DOORS_STOP_CLEAR_S: f64 = 60.0;
+const DOOR_CLOSE_LATE_S: f64 = 2.0;
+const DOORS_OPEN_AFTER_S: f64 = 3.0;
+const DOORS_DWELL_S: f64 = 17.0;
 /// How far (s) a stop's time can be before a stop found earlier: a missed stop is found up to
 /// [`RECORD_MAX_DWELL_S`] after the walk off began, [`ALIGHT_AFTER_STOP_S`] after the stop.
 const MISSED_STOP_DISORDER_S: f64 = RECORD_MAX_DWELL_S + ALIGHT_AFTER_STOP_S + 60.0;
@@ -792,6 +800,8 @@ pub struct Fusion {
     /// Door cycles from the microphone, if it's fed; and those found so far.
     doors: Option<DoorDetector>,
     door_cycles: Vec<DoorCycle>,
+    /// How many of [`Self::door_cycles`] [`Self::stops_by_doors`] has gone through.
+    doors_checked: usize,
     /// Every car beacon reading (time, car, RSSI dBm): for when the rider steps into a car.
     car_readings: Vec<(i64, u16, i32)>,
     /// Each confirmed door chime: its time and pitch family.
@@ -929,6 +939,7 @@ impl Fusion {
             last_gyro_ns: None,
             doors: None,
             door_cycles: Vec::new(),
+            doors_checked: 0,
             car_readings: Vec::new(),
             chimes: Vec::new(),
             stop_detector: StopDetector::new(),
@@ -2495,6 +2506,7 @@ impl Fusion {
                 let from = stop.standing_ns();
                 self.hold_standing(t_ns, from, from + (STOP_STANDING_S * 1e9) as i64);
             }
+            self.stops_by_doors(t_ns);
             self.confirm_by_walking_off(t_ns);
             if walking {
                 let running = gait == Some(Gait::Running);
@@ -2667,6 +2679,82 @@ impl Fusion {
         );
     }
 
+    /// Stops the lurch detector missed, found from their doors: underground, a closing with a departure right after,
+    /// the radio naming another station then than at the stop before, and no stop found near it
+    /// (157 St on `20261223-173357`, 5:51 pm). Decided once a lurch before the closing would have been.
+    fn stops_by_doors(&mut self, t_ns: i64) {
+        let s_ns = |s: f64| (s * 1e9) as i64;
+        while let Some(&cycle) = self.door_cycles.get(self.doors_checked) {
+            let close = cycle.close_ns;
+            if t_ns < close + s_ns(DEPART_AFTER_DOORS_S + LIKELY_DECIDED_BY_S) {
+                return;
+            }
+            self.doors_checked += 1;
+            let from = close - s_ns(DOORS_STOP_CLEAR_S);
+            let i = self
+                .departures
+                .partition_point(|&d| d < close - s_ns(DOOR_CLOSE_LATE_S));
+            let Some(&departed) = self
+                .departures
+                .get(i)
+                .filter(|&&d| d <= close + s_ns(DEPART_AFTER_DOORS_S))
+            else {
+                continue;
+            };
+            // Above ground, GNSS shows whether the train stood.
+            let fix = self.good_fixes.partition_point(|&t| t < from);
+            let above_ground = self.good_fixes.get(fix).is_some_and(|&t| t <= departed);
+            let stops = recent(
+                &self.train_stops,
+                |x| x.0.t_ns,
+                close - s_ns(RECORD_MAX_DWELL_S),
+                s_ns(RECORDS_SETTLE_S),
+            );
+            let found = stops
+                .iter()
+                .any(|(s, ..)| s.t_ns >= from && s.t_ns <= departed);
+            let before = stops
+                .iter()
+                .filter(|(s, ..)| s.t_ns < from)
+                .max_by_key(|(s, ..)| s.t_ns);
+            let after = stops
+                .iter()
+                .filter(|(s, ..)| s.t_ns > departed)
+                .min_by_key(|(s, ..)| s.t_ns);
+            let named = self.station_at(departed.min(close));
+            let (Some(at), Some(&(_, Some(prev), true))) = (named, before) else {
+                continue;
+            };
+            let next_is_it = after
+                .and_then(|&(_, s, _)| s)
+                .is_some_and(|s| stations::same_complex(s, at));
+            if !self.context.in_subway
+                || above_ground
+                || found
+                || next_is_it
+                || stations::same_complex(prev, at)
+            {
+                continue;
+            }
+            // Openings are often heard early: see [`DOORS_DWELL_S`].
+            let stop_ns = (cycle.open_ns - s_ns(DOORS_OPEN_AFTER_S))
+                .max(close - s_ns(DOORS_DWELL_S))
+                .min(close - s_ns(DWELL_SURE_S));
+            let station = stations::on_lines(at, &self.riding_lines(stop_ns));
+            self.train_stops.push((
+                train_stops::Stop {
+                    t_ns: stop_ns,
+                    score: MISSED_STOP_SCORE,
+                    braking_since_ns: stop_ns,
+                    turn_rad_s: 0.0,
+                    turn_held_rad_s: 0.0,
+                },
+                Some(station),
+                true,
+            ));
+        }
+    }
+
     /// Each station the radio named so far: when first and last named, and the station.
     pub fn station_history(&self) -> &[(i64, i64, &'static Station)] {
         &self.station_history
@@ -2723,6 +2811,7 @@ impl Fusion {
             recent(&self.door_cycles, |c| c.close_ns, from, lag),
             recent(&self.departures, |&d| d, from, lag),
             recent(&self.step_windows, |&(t, _)| t, from, lag),
+            recent(&self.station_history, |&(_, last, _)| last, from, lag),
         );
         let readings = recent(&self.car_readings, |&(t, ..)| t, from, lag);
         let span = (CAR_SPAN_S * 1e9) as i64;
@@ -4230,6 +4319,7 @@ fn stop_records(
     door_cycles: &[DoorCycle],
     surges: &[i64],
     step_windows: &[(i64, bool)],
+    named: &[(i64, i64, &'static Station)],
 ) -> Vec<StopRecord> {
     let s_ns = |s: f64| (s * 1e9) as i64;
     type Found = (train_stops::Stop, Option<&'static Station>, bool);
@@ -4286,8 +4376,22 @@ fn stop_records(
                 })
             })
             .flatten();
+        // Left for another station, whose doors those are, this stop's not heard: 168 St's stop ran on to
+        // 157 St's closing, 130 s (`20261223-173357`, 5:49 pm).
+        let left_for_another = |close: i64| {
+            let (Some(d), Some(at)) = (first_departure(stop.t_ns), station) else {
+                return false;
+            };
+            named.iter().any(|&(first, last, s)| {
+                first > d
+                    && first <= close
+                    && (last - first) as f64 * 1e-9 >= MOVED_ON_HELD_S
+                    && !stations::same_complex(at, s)
+            })
+        };
         let cycle = door_cycles.iter().find(|c| {
             c.close_ns > stop.t_ns + s_ns(DOORS_AFTER_STOP_S.0)
+                && !left_for_another(c.close_ns)
                 && c.close_ns < limit
                 && alighted.is_none_or(|_| c.close_ns < stop.t_ns + s_ns(HEARD_FROM_PLATFORM_S))
         });
@@ -4633,6 +4737,44 @@ mod tests {
         assert_eq!(f.train_stops[0].1.map(|s| &*s.name), Some("231 St"));
     }
 
+    /// 168 St to 157 St on `20261223-173357`: 168 St's closing not heard, and 157 St's lurch not found.
+    #[test]
+    fn a_missed_stop_is_found_by_its_doors_and_not_taken_for_the_stop_before() {
+        let (s168, s157) = (
+            station("168 St-Washington Hts", "1"),
+            station("157 St", "1"),
+        );
+        let run = |named: &'static Station| {
+            let mut f = Fusion::whole_ride();
+            f.context.in_subway = true;
+            f.train_stops.push((stop_at(100), Some(s168), true));
+            f.departures.extend([126 * S, 231 * S]);
+            f.station_history.push((95 * S, 160 * S, s168));
+            f.station_history.push((190 * S, 240 * S, named));
+            f.door_cycles.push(DoorCycle {
+                open_ns: 214 * S,
+                close_ns: 230 * S,
+            });
+            f.stops_by_doors(260 * S);
+            assert_eq!(f.train_stops.len(), 1, "a lurch could still be found");
+            f.stops_by_doors(300 * S);
+            f.settled_ns = Some(300 * S);
+            f.stop_records()
+        };
+        let r = run(s157);
+        assert_eq!(r.len(), 2);
+        assert_eq!(r[0].departed_ns, Some(126 * S));
+        assert_eq!(r[0].doors_closed_ns, None);
+        assert_eq!(r[1].station.map(|s| &*s.name), Some("157 St"));
+        assert_eq!(r[1].stopped_ns, 213 * S);
+        assert_eq!(r[1].doors_closed_ns, Some(230 * S));
+        assert_eq!(r[1].departed_ns, Some(231 * S));
+        // Still at 168 St: one long stop.
+        let r = run(s168);
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].doors_closed_ns, Some(230 * S));
+    }
+
     /// 191 St on `20261223-173357`: `gps` fixes with no satellites heard, ever less sure.
     #[test]
     fn a_dead_reckoned_fix_is_weighed_but_is_not_gnss() {
@@ -4971,6 +5113,7 @@ mod tests {
             &[cycle(103, 188)],
             &[204 * S],
             &windows(0, 400, 0..0),
+            &[],
         );
         assert_eq!(r.len(), 2);
         assert!(!r[0].on_platform && !r[0].rider_left());
@@ -4993,6 +5136,7 @@ mod tests {
             &[cycle(142, 165)],
             &[175 * S],
             &windows(0, 300, 0..0),
+            &[],
         );
         assert_eq!(r.len(), 1);
         assert_eq!(r[0].stopped_ns, 139 * S);
@@ -5001,6 +5145,7 @@ mod tests {
             &[cycle(103, 125)],
             &[135 * S],
             &windows(0, 300, 0..0),
+            &[],
         );
         assert_eq!(r.len(), 1);
     }
@@ -5014,6 +5159,7 @@ mod tests {
             &[cycle(103, 125)],
             &[260 * S],
             &windows(0, 300, 104..144),
+            &[],
         );
         assert!(r[0].rider_left());
         assert_eq!(r[0].alighted_ns, Some(100 * S));
@@ -5031,6 +5177,7 @@ mod tests {
             &[],
             &[87 * S],
             &windows(0, 700, 345..470),
+            &[],
         );
         assert!(!r[0].rider_left());
         assert_eq!(r[0].alighted_ns, None);
@@ -5040,6 +5187,7 @@ mod tests {
             &[],
             &[60 * S],
             &windows(0, 700, 345..470),
+            &[],
         );
         assert!(r[0].rider_left());
     }
@@ -5064,7 +5212,7 @@ mod tests {
         w.iter_mut()
             .filter(|(t, _)| *t == 196 * S || *t == 200 * S)
             .for_each(|(_, s)| *s = true);
-        let r = stop_records(&[stop(100)], &[], &[210 * S], &w);
+        let r = stop_records(&[stop(100)], &[], &[210 * S], &w, &[]);
         assert_eq!(r[0].boarded_ns, Some(200 * S));
         assert_eq!(r[0].departed_ns, Some(210 * S));
         assert!(r[0].rider_left());
@@ -5079,6 +5227,7 @@ mod tests {
             &[cycle(103, 125)],
             &[130 * S],
             &windows(0, 300, 104..120),
+            &[],
         );
         assert!(!r[0].rider_left());
         assert!((r[0].dwell_s().unwrap() - 30.0).abs() < 1e-6);
@@ -5094,7 +5243,7 @@ mod tests {
         let found = missed_stop(&w, &[], &[30 * S], 210 * S).unwrap();
         assert_eq!(found.t_ns, 94 * S);
         assert_eq!(found.score, MISSED_STOP_SCORE);
-        let r = stop_records(&[(found, None, true)], &[], &[210 * S], &w);
+        let r = stop_records(&[(found, None, true)], &[], &[210 * S], &w, &[]);
         assert_eq!(r[0].alighted_ns, Some(100 * S));
         assert_eq!(r[0].boarded_ns, Some(200 * S));
         assert!(r[0].rider_left());
@@ -5129,7 +5278,13 @@ mod tests {
 
     #[test]
     fn walking_on_the_platform_is_no_dwell() {
-        let r = stop_records(&[stop(100)], &[], &[130 * S], &windows(0, 300, 60..104));
+        let r = stop_records(
+            &[stop(100)],
+            &[],
+            &[130 * S],
+            &windows(0, 300, 60..104),
+            &[],
+        );
         assert!(r[0].on_platform);
         assert_eq!(r[0].dwell_s(), None);
     }
@@ -5145,6 +5300,7 @@ mod tests {
             &[cycle(103, 150)],
             &[],
             &windows(0, 300, 0..0),
+            &[],
         );
         assert_eq!(r.len(), 2);
         assert_eq!(r[0].departed_ns, Some(151 * S));
