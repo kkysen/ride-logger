@@ -22,7 +22,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import java.time.Instant
 
-private const val REPO_URL = "https://github.com/kkysen/ride-measurement-app"
+private const val REPO_URL = "https://github.com/kkysen/ride-logger"
 
 /** The app's version, which a tap opens to show the commit it was built from, and when that was in the phone's zone. */
 @Composable
