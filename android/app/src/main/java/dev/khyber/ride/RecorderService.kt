@@ -258,7 +258,7 @@ class RecorderService : Service() {
         )
         return Notification.Builder(this, CHANNEL_ID)
             .setContentTitle(if (locationAllowed) "Recording ride" else "Recording ride without location")
-            .setSmallIcon(android.R.drawable.presence_video_online)
+            .setSmallIcon(R.drawable.ic_notification)
             .setOngoing(true)
             .build()
     }

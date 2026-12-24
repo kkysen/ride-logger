@@ -35,7 +35,7 @@ class StayReminder(private val context: Context) {
             Notification.Builder(context, CHANNEL_ID)
                 .setContentTitle("Still recording")
                 .setContentText("You've been in one place for ${clockDuration(stayingS)}, not in the subway. Stop the recording?")
-                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setSmallIcon(R.drawable.ic_notification)
                 .setContentIntent(open)
                 .setAutoCancel(true)
                 .build(),

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The icon's shapes, a train on a record button, shared by its color and one-color drawables. -->
+<resources>
+    <!-- On the 108x108 canvas. -->
+    <string name="icon_ring" translatable="false">M54,24A30,30 0 1,1 54,84A30,30 0 1,1 54,24Z</string>
+    <!-- The rest is on the train's own scale: drawn at 0.84 around (54, 56), then up by 1.5. -->
+    <string name="icon_train" translatable="false">M47.5,36H60.5A7.5,7.5 0 0,1 68,43.5V63.5A7.5,7.5 0 0,1 63.6,70.3L67.4,76L64.6,78L59.8,71H48.2L43.4,78L40.6,76L44.4,70.3A7.5,7.5 0 0,1 40,63.5V43.5A7.5,7.5 0 0,1 47.5,36Z M47,42A3,3 0 0,0 44,45V52.5A3,3 0 0,0 47,55.5H61A3,3 0 0,0 64,52.5V45A3,3 0 0,0 61,42Z M46.5,60.2A2.8,2.8 0 1,0 46.5,65.8A2.8,2.8 0 1,0 46.5,60.2Z M61.5,60.2A2.8,2.8 0 1,0 61.5,65.8A2.8,2.8 0 1,0 61.5,60.2Z</string>
+    <!-- The red disc with the train cut out of it: the same train, reversed by `evenOdd`. -->
+    <string name="icon_disc_without_train" translatable="false">M54,26.235A29.17,29.17 0 1,1 54,84.575A29.17,29.17 0 1,1 54,26.235Z M47.5,36H60.5A7.5,7.5 0 0,1 68,43.5V63.5A7.5,7.5 0 0,1 63.6,70.3L67.4,76L64.6,78L59.8,71H48.2L43.4,78L40.6,76L44.4,70.3A7.5,7.5 0 0,1 40,63.5V43.5A7.5,7.5 0 0,1 47.5,36Z M47,42A3,3 0 0,0 44,45V52.5A3,3 0 0,0 47,55.5H61A3,3 0 0,0 64,52.5V45A3,3 0 0,0 61,42Z M46.5,60.2A2.8,2.8 0 1,0 46.5,65.8A2.8,2.8 0 1,0 46.5,60.2Z M61.5,60.2A2.8,2.8 0 1,0 61.5,65.8A2.8,2.8 0 1,0 61.5,60.2Z</string>
+</resources>
