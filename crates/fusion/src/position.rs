@@ -57,6 +57,8 @@ pub enum PositionInput {
     },
     /// The phone's fix (degrees) and its 68% horizontal accuracy (m).
     Fix { lat: f64, lon: f64, accuracy_m: f64 },
+    /// The phone's dead reckoning since the last satellites (see [`crate::satellites`]): a fix, but not GNSS's.
+    DeadReckoned { lat: f64, lon: f64, accuracy_m: f64 },
     /// The direction of travel turned this much (rad, counterclockwise seen from above) since the last turn.
     Turn(f64),
     /// The speed estimator's speed and sigma (m/s).
@@ -358,7 +360,8 @@ impl PositionFilter {
         if self.plane.is_none() {
             self.plane = match input {
                 PositionInput::OwnPosition { ecef, .. } => Some(Plane::from_ecef(*ecef)),
-                PositionInput::Fix { lat, lon, .. } => Some(Plane::new(*lat, *lon)),
+                PositionInput::Fix { lat, lon, .. }
+                | PositionInput::DeadReckoned { lat, lon, .. } => Some(Plane::new(*lat, *lon)),
                 _ => None,
             };
         }
@@ -374,6 +377,11 @@ impl PositionFilter {
                 self.last_own_position_ns = Some(t_ns);
             }
             PositionInput::Fix {
+                lat,
+                lon,
+                accuracy_m,
+            }
+            | PositionInput::DeadReckoned {
                 lat,
                 lon,
                 accuracy_m,

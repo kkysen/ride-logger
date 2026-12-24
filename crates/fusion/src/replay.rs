@@ -292,6 +292,7 @@ pub fn replay_with_hook(
                         accuracy: l.horizontal_accuracy_meters.map(f64::from),
                         speed: l.speed_meters_per_second.map(f64::from),
                         speed_sigma: l.speed_accuracy_meters_per_second.map(f64::from),
+                        coasted_s: None,
                     };
                     records.push((fix.elapsed_realtime_ns, Event::Fix(Box::new(fix))));
                 }

@@ -29,6 +29,7 @@ pub enum Sensor {
     Imu,
     GnssDoppler,
     GnssPosition,
+    DeadReckoned,
     Stop,
     Doors,
     Walking,
@@ -43,6 +44,7 @@ impl From<live_speed::Sensor> for Sensor {
             live_speed::Sensor::Imu => Sensor::Imu,
             live_speed::Sensor::GnssDoppler => Sensor::GnssDoppler,
             live_speed::Sensor::GnssPosition => Sensor::GnssPosition,
+            live_speed::Sensor::DeadReckoned => Sensor::DeadReckoned,
             live_speed::Sensor::Stop => Sensor::Stop,
             live_speed::Sensor::Doors => Sensor::Doors,
             live_speed::Sensor::Walking => Sensor::Walking,
@@ -342,6 +344,7 @@ impl Fusion {
             accuracy: horizontal_accuracy_m,
             speed: speed_mps,
             speed_sigma: speed_accuracy_mps,
+            coasted_s: None,
         });
     }
 

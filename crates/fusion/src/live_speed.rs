@@ -25,6 +25,8 @@ pub enum Sensor {
     Imu,
     GnssDoppler,
     GnssPosition,
+    /// The phone's own dead reckoning, given as `gps` fixes with no satellites heard (see [`crate::satellites`]).
+    DeadReckoned,
     Stop,
     /// A door cycle heard in the sound (see [`crate::doors`]): the train stood still at its closing.
     Doors,
@@ -41,10 +43,11 @@ pub enum Sensor {
 }
 
 /// Every [`Sensor`], each at its own number.
-const SENSORS: [Sensor; 9] = [
+const SENSORS: [Sensor; 10] = [
     Sensor::Imu,
     Sensor::GnssDoppler,
     Sensor::GnssPosition,
+    Sensor::DeadReckoned,
     Sensor::Stop,
     Sensor::Doors,
     Sensor::Walking,
@@ -1330,6 +1333,39 @@ impl LiveSpeedEstimator {
         self.last_gnss_ns = t_ns;
         self.inflate_to(t_ns);
         self.on_doppler_speed(t_ns, speed_mps, sigma_mps);
+        self.track_accel(t_ns);
+    }
+
+    /// The speed of a `gps` fix the phone dead reckoned `coasted_s` after the last satellites
+    /// (see [`crate::satellites`]), with the phone's own sigma: one more guess to weigh, not GNSS.
+    /// It never wins over the prediction, restarts it, teaches the axis, or counts as recent GNSS.
+    /// Successive ones repeat the same error, so each second's counts only as its share of one measurement,
+    /// and they come from the same motion sensors, so they say nothing about the accelerometer's bias.
+    pub fn on_dead_reckoned_speed(
+        &mut self,
+        t_ns: i64,
+        speed_mps: f64,
+        sigma_mps: f64,
+        coasted_s: f64,
+    ) {
+        self.inflate_to(t_ns);
+        if !self.initialized
+            || !(0.0..=MAX_SPEED_MPS).contains(&speed_mps)
+            || !sigma_mps.is_finite()
+        {
+            return;
+        }
+        let z = if self.v < 0.0 { -speed_mps } else { speed_mps };
+        let sigma = sigma_mps.max(MIN_DOPPLER_SIGMA_MPS);
+        let (b, p11) = (self.b, self.p11);
+        self.update(
+            z,
+            sigma * sigma * coasted_s.max(1.0),
+            Sensor::DeadReckoned,
+            t_ns,
+        );
+        self.b = b;
+        self.p11 = p11;
         self.track_accel(t_ns);
     }
 

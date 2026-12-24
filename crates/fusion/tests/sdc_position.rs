@@ -123,6 +123,7 @@ fn position_through_gnss_outages() {
                 accuracy: Some(FIX_ACCURACY_M),
                 speed: Some(f.speed + noise.normal() * 0.2),
                 speed_sigma: Some(0.3),
+                coasted_s: None,
             });
         }
         if gyro {

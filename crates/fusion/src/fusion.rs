@@ -30,6 +30,7 @@ use crate::doors::ChimeCars;
 use crate::doors::{DoorCycle, DoorDetector};
 use crate::live_speed::{Estimate, LiveSpeedEstimator, Passed, SUBWAY_MAX_SPEED_MPS, Settling};
 use crate::position::{PositionEstimate, PositionInput, smooth};
+use crate::satellites::Satellites;
 use crate::stations::{self, CarType, Station};
 use crate::stops::{self as train_stops, StopDetector};
 use crate::subway::SubwayDetector;
@@ -406,12 +407,22 @@ impl Pending {
 #[derive(Clone, Debug, Default)]
 struct Context {
     subway: SubwayDetector,
+    satellites: Satellites,
     in_subway: bool,
     /// See [`Fusion::set_max_speed`].
     base_max_speed_mps: Option<f64>,
 }
 
 impl Context {
+    /// Notes the satellites heard, and marks a fix the phone dead reckoned without any.
+    fn on_satellites(&mut self, t_ns: i64, input: &mut Pending) {
+        match input {
+            Pending::Measurements(m) => self.satellites.on_measurements(t_ns, m.measurements.len()),
+            Pending::Fix(f) => f.coasted_s = self.satellites.on_fix(t_ns, f.accuracy),
+            _ => {}
+        }
+    }
+
     fn max_speed_mps(&self) -> Option<f64> {
         self.base_max_speed_mps
             .or(self.in_subway.then_some(SUBWAY_MAX_SPEED_MPS))
@@ -433,9 +444,11 @@ fn step(
         Pending::WifiScan(ssids) => context
             .subway
             .on_wifi_scan(t_ns, ssids.iter().map(String::as_str)),
-        Pending::Fix(fix) => context
-            .subway
-            .on_fix(t_ns, fix.lat, fix.lon, fix.accuracy, fix.speed),
+        Pending::Fix(fix) if fix.coasted_s.is_none() => {
+            context
+                .subway
+                .on_fix(t_ns, fix.lat, fix.lon, fix.accuracy, fix.speed)
+        }
         Pending::Mag(b) => context.subway.on_magnetometer(t_ns, *b),
         _ => {}
     }
@@ -450,6 +463,14 @@ fn step(
         step_estimator(estimator, last_own_solution_ns, t_ns, input, own),
         bound_before,
     )
+}
+
+/// A fix the phone dead reckoned: its speed, if it has one with its error.
+fn on_dead_reckoned(estimator: &mut LiveSpeedEstimator, t_ns: i64, fix: &Fix) {
+    if let (Some(speed), Some(sigma), Some(coasted_s)) = (fix.speed, fix.speed_sigma, fix.coasted_s)
+    {
+        estimator.on_dead_reckoned_speed(t_ns, speed, sigma, coasted_s);
+    }
 }
 
 fn step_estimator(
@@ -474,6 +495,10 @@ fn step_estimator(
         Pending::Gyro(w) => {
             estimator.on_gyro(w[0], w[1], w[2]);
             Some(Input::Gyro(imu_f32(*w)))
+        }
+        Pending::Fix(fix) if fix.coasted_s.is_some() => {
+            on_dead_reckoned(estimator, t_ns, fix);
+            Some(Input::Fix(Box::new(*fix)))
         }
         Pending::Fix(fix) => {
             let own_recent =
@@ -676,6 +701,9 @@ pub struct Fix {
     pub accuracy: Option<f64>,
     pub speed: Option<f64>,
     pub speed_sigma: Option<f64>,
+    /// How long (s) after the last satellites the phone dead reckoned it, if it did (see [`crate::satellites`]):
+    /// set as it settles, whatever it came with.
+    pub coasted_s: Option<f64>,
 }
 
 /// The leg in progress (see [`Fusion::recent_track_path`]): from the departure at `left`, along `track`,
@@ -2111,6 +2139,7 @@ impl Fusion {
         }
         let (since, at) = *self.stay.get_or_insert((t_ns, None));
         if let Pending::Fix(f) = input
+            && f.coasted_s.is_none()
             && f.accuracy.is_some_and(|a| a <= STAY_FIX_M)
         {
             let moved = at.is_none_or(|p| stations::meters(p, (f.lat, f.lon)) > STAY_RADIUS_M);
@@ -2354,7 +2383,8 @@ impl Fusion {
         }
     }
 
-    fn settle(&mut self, t_ns: i64, input: Pending) {
+    fn settle(&mut self, t_ns: i64, mut input: Pending) {
+        self.context.on_satellites(t_ns, &mut input);
         self.settled_ns = Some(self.settled_ns.map_or(t_ns, |s| s.max(t_ns)));
         self.now_ns = self.now_ns.max(t_ns);
         if let Pending::Transit(stops, request_unix_ms) = input {
@@ -2407,7 +2437,7 @@ impl Fusion {
         }
         let solution = match &input {
             Pending::Measurements(event) => self.navigator.on_measurements(event).ok(),
-            Pending::Fix(f) => {
+            Pending::Fix(f) if f.coasted_s.is_none() => {
                 self.navigator.set_approximate_position(geodetic_to_ecef(
                     f.lat,
                     f.lon,
@@ -2516,7 +2546,12 @@ impl Fusion {
                 .is_none_or(|&(t, _)| t_ns - t >= SAMPLE_EVERY_NS),
             _ => false,
         };
-        if matches!(kept, Input::Fix(_) | Input::Speed(..)) {
+        let measured = match &kept {
+            Input::Fix(f) => f.coasted_s.is_none(),
+            Input::Speed(..) => true,
+            _ => false,
+        };
+        if measured {
             self.measured_ns = Some(self.measured_ns.map_or(t_ns, |m| m.max(t_ns)));
             self.measured.push_back(t_ns);
         }
@@ -3079,6 +3114,18 @@ impl Fusion {
             }
             Pending::Fix(f) => {
                 let accuracy_m = f.accuracy.unwrap_or(DEFAULT_FIX_ACCURACY_M);
+                if let Some(coasted_s) = f.coasted_s {
+                    // Successive ones repeat the same error: each second's counts as its share of one fix.
+                    self.position_inputs.push((
+                        t_ns,
+                        PositionInput::DeadReckoned {
+                            lat: f.lat,
+                            lon: f.lon,
+                            accuracy_m: accuracy_m * coasted_s.max(1.0).sqrt(),
+                        },
+                    ));
+                    return;
+                }
                 if accuracy_m <= GAP_FIX_M {
                     self.good_fixes.push(t_ns);
                     self.good_fix_points.push((f.lat, f.lon));
@@ -3252,6 +3299,18 @@ impl Fusion {
         let mut last_own = self.last_own_solution_ns;
         let mut context = self.context.clone();
         for (&(t, _, _), input) in &self.pending {
+            let mut fix = match input {
+                Pending::Fix(f) => Some(Pending::Fix(*f)),
+                Pending::Measurements(m) => {
+                    context.satellites.on_measurements(t, m.measurements.len());
+                    None
+                }
+                _ => None,
+            };
+            if let Some(fix) = &mut fix {
+                context.on_satellites(t, fix);
+            }
+            let input = fix.as_ref().unwrap_or(input);
             let own = match input {
                 Pending::Measurements(event) => self
                     .navigator
@@ -3268,7 +3327,9 @@ impl Fusion {
 
     fn buffer(&mut self, t_ns: i64, input: Input) {
         match &input {
-            Input::Fix(f) if f.accuracy.is_some_and(|a| a <= GAP_FIX_M) => {
+            Input::Fix(f)
+                if f.coasted_s.is_none() && f.accuracy.is_some_and(|a| a <= GAP_FIX_M) =>
+            {
                 let i = self
                     .gap_fixes
                     .partition_point(|f| f.elapsed_realtime_ns <= t_ns);
@@ -3731,6 +3792,9 @@ impl Fusion {
                 }
                 // Going back past a switch, the bound is the one before it.
                 Input::MaxSpeedBefore(ref before) => backward.set_max_speed(**before),
+                Input::Fix(ref f) if f.coasted_s.is_some() => {
+                    on_dead_reckoned(&mut backward, tr, f)
+                }
                 Input::Fix(ref f) => {
                     backward.on_gnss_fix(tr, f.lat, f.lon, f.accuracy, f.speed, f.speed_sigma);
                     if f.speed.is_some() {
@@ -4526,6 +4590,38 @@ mod tests {
     }
 
     const S: i64 = 1_000_000_000;
+
+    /// 191 St on `20261223-173357`: `gps` fixes with no satellites heard, ever less sure.
+    #[test]
+    fn a_dead_reckoned_fix_is_weighed_but_is_not_gnss() {
+        let fix = |t: i64, accuracy: f64, speed: f64, sigma: f64| Fix {
+            elapsed_realtime_ns: t * S,
+            lat: 40.86,
+            lon: -73.925,
+            accuracy: Some(accuracy),
+            speed: Some(speed),
+            speed_sigma: Some(sigma),
+            ..Fix::default()
+        };
+        let mut f = Fusion::whole_ride();
+        let measured = |n: usize| GnssMeasurementsEvent {
+            measurements: vec![ride_session::proto::GnssMeasurement::default(); n],
+            ..Default::default()
+        };
+        for t in 1..=60 {
+            let coasted = (t - 20).max(0) as f64;
+            f.on_gnss_measurements(t * S, &measured(if t <= 20 { 8 } else { 0 }));
+            f.on_fix(fix(t, 10.0 + 5.0 * coasted, 10.0, 0.5 + 0.25 * coasted));
+        }
+        f.finish();
+        let e = f.estimator.estimate(60 * S);
+        // The last fixes counted as GNSS came within `satellites::COASTING_AFTER_S` of the satellites.
+        assert_eq!(e.since_gnss_s, Some(37.0));
+        assert!(e.sensors.contains(&crate::live_speed::Sensor::DeadReckoned));
+        assert!(!e.sensors.contains(&crate::live_speed::Sensor::GnssDoppler));
+        assert!((e.speed_mps - 10.0).abs() < 0.5, "{e:?}");
+        assert_eq!(f.good_fix_ns().last(), Some(&(23 * S)));
+    }
 
     /// Tue Nov 3, 6:19 pm, as fusion saw it: the W's stops at 5 Av/59 St and 57 St-7 Av, then 49 St named
     /// for a minute at speed with no stop, and the rider's lines; `tweak` adds what would make 49 St a stop.
