@@ -1592,6 +1592,14 @@ impl Fusion {
             })
     }
 
+    /// When to ask the radio for the station of the stop at `stopped_ns`: [`MOVED_ON_AFTER_S`] into it,
+    /// as the radio often names the station only some seconds into the dwell, or at its departure if sooner.
+    fn standing_at(&self, stopped_ns: i64) -> i64 {
+        let settled = stopped_ns + (MOVED_ON_AFTER_S * 1e9) as i64;
+        self.departed_after(stopped_ns)
+            .map_or(settled, |d| d.min(settled))
+    }
+
     /// The station the radio named at `t` (within 30 s of being named).
     fn station_at(&self, t: i64) -> Option<&'static Station> {
         let i = self
@@ -2972,10 +2980,15 @@ impl Fusion {
     /// the train stood from the braking's collapse through the seconds that showed it still.
     fn on_train_stop(&mut self, t_ns: i64, stop: train_stops::Stop) {
         let in_subway = self.context.in_subway;
+        // Where it stood, not where it is by now: found up to 40 s late, it has often left, and above ground
+        // no station is near then (231, 225, 215 and 207 St on `20261223-173357`).
         let station = self
-            .network_station
-            .filter(|&(at, _)| (stop.t_ns - at) as f64 * 1e-9 <= 60.0)
-            .map(|(_, s)| s)
+            .station_at(self.standing_at(stop.t_ns))
+            .or_else(|| {
+                self.network_station
+                    .filter(|&(at, _)| (stop.t_ns - at) as f64 * 1e-9 <= 60.0)
+                    .map(|(_, s)| s)
+            })
             .or_else(|| self.cell.and_then(|(_, c)| stations::of_cell(c)))
             .map(|s| stations::on_lines(s, &self.riding_lines(stop.t_ns)));
         self.train_stops.push((stop, station, in_subway));
@@ -4590,6 +4603,35 @@ mod tests {
     }
 
     const S: i64 = 1_000_000_000;
+
+    fn station(name: &str, line: &str) -> &'static Station {
+        stations::all()
+            .iter()
+            .find(|s| s.name == name && s.lines.iter().any(|l| l == line))
+            .unwrap()
+    }
+
+    fn stop_at(t_s: i64) -> train_stops::Stop {
+        train_stops::Stop {
+            t_ns: t_s * S,
+            score: 1.0,
+            braking_since_ns: (t_s - 10) * S,
+            turn_rad_s: 0.0,
+            turn_held_rad_s: 0.0,
+        }
+    }
+
+    /// 231 St on `20261223-173357`, decided 40 s after the train stopped, when it had left.
+    #[test]
+    fn a_stop_is_named_by_where_the_train_stood() {
+        let s231 = station("231 St", "1");
+        let mut f = Fusion::whole_ride();
+        f.context.in_subway = true;
+        f.station_history.push((90 * S, 124 * S, s231));
+        f.departures.push(120 * S);
+        f.on_train_stop(140 * S, stop_at(100));
+        assert_eq!(f.train_stops[0].1.map(|s| &*s.name), Some("231 St"));
+    }
 
     /// 191 St on `20261223-173357`: `gps` fixes with no satellites heard, ever less sure.
     #[test]
