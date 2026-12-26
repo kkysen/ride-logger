@@ -1845,6 +1845,8 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
     "says stopped while gnss shows non trivial movement (eg 13 mph on subway)" (Mon Nov 23, 2:47 pm, at 3:15:51 pm);
     "stop detection while elevated should also use gnss" (Mon Nov 16, 1:53 pm, at 2:34:30 pm, on the J).
     Fresh plausible GNSS should end a stop (memory: GNSS beats the IMU); find why the stop held at 13 mph.
+    Checked (2026-12-26, replayed, not on the phone): at both notes the live speed now follows GNSS to a few mph.
+    What the app showed then isn't recorded, so why it held isn't known.
 54. GNSS gone or wrong on the 4 and 2 (Mon Nov 16, 2:57 pm): "need to figure out why gps got fucked after crown heights Utica" (at 3:35:42 pm);
     "other app put gps back at Wilson on the L" (at 3:35:18 pm, so another app had a fix there when ours did not);
     "now it's at Chauncey J" (at 3:36:47 pm, the app's position was back at Chauncey St on the J).
@@ -1919,6 +1921,8 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
     Done (`db5867b`, in 0.1.29): named by the station named 20 s into the stop, or at its departure if sooner.
     With item 63, over all 84 sessions, 396 of the 518 tapped stops are found with a name, from 313; the 2 up the Concourse line
     (Tue Oct 27, 10:04 pm) has all of its names.
+    Stops the radio names nothing at, underground with no cell, are named by the distance along the track (`db8ba71`, 2026-12-26),
+    not on the phone: 450 to 460 of the 518 tapped stops found with a name; Sat Nov 14, 7:01 pm has all of its F stops from York St to 14 St.
     Left: 39 Av-Dutch Kills is named 36 St now (Mon Nov 23, 2:47 pm), another line's station 400 m away:
     the riding line should choose between stations that near.
 63. 168 St's departure missed, and so 157 St (rider, 2026-12-24: "at 168 St, it didn't notice I left, and so missed 157 St").
@@ -1953,7 +1957,16 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
     Open:
     - The live speed just after a stop: still over 2 mph 10 s after 40% of the "train stopped" taps (35% before), over 10 mph 19% (25% before).
       Before a stop is known, the live speed has drifted by a median 14 mph over the leg.
-    - Stops: done for missed and false ones (items 30, 39, 55, `353f577`). Left: stations told apart by distance (item 62).
+    - Stops: done for missed and false ones (items 30, 39, 55, `353f577`), and early ones (`f1ba75c`):
+      braking that eases on the way in looked like the stop, so 37 of 420 legs ended over 5 s before the train stood.
+      75 s after, the smoothed speed tells whether the train rode on, and the stop moves to where it stood.
+      Recorded at over 8 mph: 59 to 25; tapped stops within 2 s 421 of 518 (from 406), within 10 s 462 (from 447).
+      Left: about a dozen still over 10 s early, some with a closing heard at speed.
+    - Legs far off their track's length: 61 of 420 to 30 of 445. With GNSS above ground, most such legs have a wrong stop or station, not speed.
+      Long legs the speed sags over are now held to the track by its sigmas (`c563a15`): 90th percentile 3.53 to 3.09 mph.
+    - Waiting for a train, the speed drifted to the 55 mph cap, and the next train left at that (item 52). Done (`273968a`):
+      once the rider has left, the filter is told they were on foot. Live median 2.43 to 2.26 mph, 90th percentile 16.95 to 16.11.
+      Left: Thu Oct 29, 11:37 am still leaves 96 St at 37 to 55 mph: walking shook gravity off, and the stop there was dropped.
     - The filter is about 4 times too sure of its speed, so its sigmas aren't to be trusted yet.
     Tools, all scratch in `data/work/i64/`: `both.sh` (scores), `tapscore.py`, `ev2.py`, `stillfit3.py`, `cost.sh`, `gap.sh`.
 
