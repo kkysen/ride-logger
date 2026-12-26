@@ -2048,6 +2048,8 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
       shaking alone 8.3, sound alone 8.6: too little for the bigger model.
     - Departures missing or late: the pull went unfelt, or a later one was taken. Done: the smoothed speed dates them.
       "Train started" taps with no departure 48 to 30 of 412 (74 before the doubled stops went), legs with both ends 462 to 488.
+      Then to 26 (2026-12-26), with closings heard after the train left no longer hiding when it did; most of those left are the rider having left that train.
+      Left: Clark St (Fri Oct 23, 1:12 am), 125 St and Grand Central (Mon Nov 2, 6:04 pm).
     - Cost: replays take as long as 0.1.29's on two rides, 10% longer on the longest (Tue Oct 27, 10:04 pm), measured before `ece41ab`;
       after it, 12 to 13% longer on both rides timed (28.3 to 32.1 s, 78.3 to 87.8 s).
     - The filter is about 4 times too sure of its speed, so its sigmas aren't to be trusted yet.

@@ -5247,8 +5247,16 @@ fn stop_records(
                     && !stations::same_complex(at, s)
             })
         };
+        // Nor one heard once the train had left by the speed, if none was felt after it: 72 St's was heard 8 s after it, and hid when it left
+        // (Sun Nov 1, 8:40 pm).
+        let rode_by = pulled_away
+            .iter()
+            .copied()
+            .find(|&t| t > stop.t_ns + s_ns(DEPART_AFTER_STOP_S) && t < limit)
+            .map_or(i64::MAX, |t| t.saturating_add(s_ns(PULL_FELT_LATE_S)));
         let cycle = door_cycles.iter().find(|c| {
             c.close_ns > stop.t_ns + s_ns(DOORS_AFTER_STOP_S.0)
+                && (c.close_ns <= rode_by || first_departure(c.close_ns).is_some())
                 && !left_for_another(c.close_ns)
                 && c.close_ns < limit
                 && alighted.is_none_or(|_| c.close_ns < stop.t_ns + s_ns(HEARD_FROM_PLATFORM_S))
