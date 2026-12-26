@@ -37,6 +37,10 @@ const LET_GO: usize = 500;
 /// The seconds [`still`] looks at, in steps, and the blocks (s) it averages the IMU over.
 const STILL_STEPS: usize = 25;
 const BLOCK_S: f64 = 0.02;
+/// The phone stands still while [`still`] is over this, if for so many steps (4 s) it's over the next.
+const STILL_ON: f64 = 1.0;
+const STILL_SURE: f64 = 4.0;
+const STILL_SURE_STEPS: usize = 20;
 /// GNSS reads up to this (m/s) on a standing train, beyond its sigmas.
 const MOVING_MPS: f64 = 2.0;
 /// A stand less surprising (as a chi-squared) than this isn't checked against the rest of the ride.
@@ -337,6 +341,10 @@ pub struct Strapdown {
     /// The fastest the train goes (m/s), where that's known.
     max_mps: Option<f64>,
     live: Live,
+    /// Times the phone stood still (see [`Self::stillnesses`]), and the one still going on:
+    /// since when, and how many steps were surely still.
+    stillnesses: VecDeque<(i64, i64)>,
+    stilling: Option<(i64, usize)>,
 }
 
 /// The filter as of the latest step, for the live speed.
@@ -446,8 +454,49 @@ impl Strapdown {
         if n >= STILL_STEPS {
             let still = still(self.steps.range(n - STILL_STEPS..));
             self.steps[n - 1].still = still;
+            self.follow_stillness();
         }
         self.advance();
+    }
+
+    fn follow_stillness(&mut self) {
+        let n = self.steps.len();
+        let (step, first) = (self.steps[n - 1], self.steps[n - STILL_STEPS]);
+        if step.still > STILL_ON {
+            let from = first.t_ns - (first.dt * 1e9) as i64;
+            let (from, mut steps) = self.stilling.unwrap_or((from, 0));
+            steps += usize::from(step.still >= STILL_SURE);
+            self.stilling = Some((from, steps));
+            if steps == STILL_SURE_STEPS && step.still >= STILL_SURE {
+                // The first window can hold the end of the braking: it stood from when the force settled.
+                let mut stand = Stand::new(from, step.t_ns);
+                self.trim(&mut stand);
+                self.stillnesses.push_back((stand.from_ns, step.t_ns));
+            }
+        } else {
+            self.stilling = None;
+        }
+    }
+
+    /// The times the phone stood still as on a standing train, from the first not yet taken:
+    /// since when, and when that was sure.
+    pub fn stillnesses(&self) -> &VecDeque<(i64, i64)> {
+        &self.stillnesses
+    }
+
+    /// Takes the first of [`Self::stillnesses`].
+    pub fn next_stillness(&mut self) {
+        self.stillnesses.pop_front();
+    }
+
+    /// The most [`still`] over the windows ending from `from` to `to`, if there are any.
+    pub fn stillest(&self, from: i64, to: i64) -> Option<f64> {
+        let a = self.steps.partition_point(|s| s.t_ns < from);
+        let b = self.steps.partition_point(|s| s.t_ns <= to);
+        self.steps
+            .range(a..b.max(a))
+            .map(|s| s.still)
+            .reduce(f64::max)
     }
 
     /// A speed measured at `t_ns`, by GNSS, say.

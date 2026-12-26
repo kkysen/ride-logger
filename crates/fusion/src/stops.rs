@@ -78,6 +78,9 @@ pub struct Stop {
     /// and over the [`BRAKING_BEFORE_S`] before it (see [`Stop::on_curve`]).
     pub turn_rad_s: f64,
     pub turn_held_rad_s: f64,
+    /// The phone shook on after it as on a moving train: a stop only with a closing heard,
+    /// or the rider walking off (see [`crate::fusion`]'s `LURCH_STILL_S`).
+    pub moving: bool,
 }
 
 /// What the detector found as of the latest sample.
@@ -420,6 +423,7 @@ impl StopDetector {
                     braking_since_ns: since,
                     turn_rad_s: turn.0,
                     turn_held_rad_s: turn.1,
+                    moving: false,
                 }));
             }
         }
@@ -450,6 +454,7 @@ impl StopDetector {
                 braking_since_ns: since,
                 turn_rad_s: turn.0,
                 turn_held_rad_s: turn.1,
+                moving: false,
             };
             self.last_stop = Some(stop);
             events.push(Event::Stopped(stop));
