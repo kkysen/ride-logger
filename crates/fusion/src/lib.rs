@@ -13,6 +13,9 @@ pub mod service;
 pub mod speed_colors;
 pub mod stations;
 pub mod stops;
+// Its matrices are written as their formulas are, by index.
+#[allow(clippy::needless_range_loop)]
+pub mod strapdown;
 pub mod subway;
 pub mod track;
 pub mod trips;

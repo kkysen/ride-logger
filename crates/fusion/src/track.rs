@@ -886,6 +886,11 @@ pub fn blend(
     }
 }
 
+/// How far (as a ratio) the track may be from what a leg's speeds cover for them to be scaled to it.
+/// Off by more, it's the stop or the station that's wrong: the speeds are good to a few percent
+/// (see [`crate::strapdown`]), and GNSS's over 49 legs covered 0.99 of the track (`data/work/i64`).
+const HOLD_RATIO: (f64, f64) = (0.85, 1.18);
+
 /// Holds the smoothed `speeds` over each of the [`legs`] to its track's length: scaled to cover it
 /// (speed and acceleration, as [`crate::fusion`]'s gap bound does), at most to the subway's top speed;
 /// spread evenly over the leg if they cover nothing. Underground they cover a median 0.46 of the track
@@ -903,6 +908,9 @@ pub fn hold_to_track(speeds: &mut [SmoothedSpeed], legs: &[Leg]) {
         }
         let length = leg.track.length_m();
         let total = covered_m(speeds, from, to);
+        if total > 0.0 && !(HOLD_RATIO.0..=HOLD_RATIO.1).contains(&(length / total)) {
+            continue;
+        }
         let lo = speeds.partition_point(|s| s.elapsed_realtime_ns < from);
         let hi = speeds.partition_point(|s| s.elapsed_realtime_ns <= to);
         for s in &mut speeds[lo..hi] {
@@ -1067,16 +1075,21 @@ mod tests {
             to_ns: 300_000_000_000,
             track,
         };
-        // The whole leg: 5 m/s over 200 s is 1000 m, scaled up to the track's length.
-        let mut whole = speeds(0, 400, 5.0);
+        // The whole leg, a tenth short of the track: scaled up to its length.
+        let v = length / 200.0 * 0.9;
+        let mut whole = speeds(0, 400, v);
         hold_to_track(&mut whole, std::slice::from_ref(&leg));
         let held = covered_m(&whole, leg.from_ns, leg.to_ns);
         assert!((held - length).abs() < 1.0, "{held} {length}");
-        assert_eq!(whole[50].speed_mps, 5.0);
+        assert_eq!(whole[50].speed_mps, v);
         // A live window starting partway through the leg leaves it alone.
-        let mut window = speeds(200, 400, 5.0);
-        hold_to_track(&mut window, &[leg]);
-        assert!(window.iter().all(|s| s.speed_mps == 5.0));
+        let mut window = speeds(200, 400, v);
+        hold_to_track(&mut window, std::slice::from_ref(&leg));
+        assert!(window.iter().all(|s| s.speed_mps == v));
+        // Far short of it, it's the stops that are wrong, not the speeds.
+        let mut short = speeds(0, 400, v / 2.0);
+        hold_to_track(&mut short, &[leg]);
+        assert!(short.iter().all(|s| s.speed_mps == v / 2.0));
     }
 
     #[test]

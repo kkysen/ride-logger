@@ -1276,6 +1276,12 @@ impl LiveSpeedEstimator {
         self.last_gnss_speed
     }
 
+    /// The same, with its sigma (m/s).
+    pub(crate) fn last_gnss_with_sigma(&self) -> Option<(i64, f64, f64)> {
+        self.last_gnss_speed
+            .map(|(t, v)| (t, v, self.last_gnss_sigma))
+    }
+
     /// The last time a measurement (GNSS, a stop, or a door cycle) set the speed, not just the IMU.
     pub fn last_measured_ns(&self) -> Option<i64> {
         [

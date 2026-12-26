@@ -42,7 +42,8 @@ fn ride_in(
         let a = profile(t);
         v = (v + a / RATE).max(0.0);
         let t_ns = (t * 1e9) as i64 + 1;
-        let amp = if v > 0.1 { 0.15 } else { 0.005 };
+        // Over 20 ms, 0.35 m/s^2 moving: real trains have a median 0.48, and 1% under 0.13.
+        let amp = if v > 0.1 { 1.0 } else { 0.005 };
         fusion.on_gyro(t_ns, [0.0; 3]);
         fusion.on_accel(
             t_ns,

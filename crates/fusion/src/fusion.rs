@@ -33,6 +33,7 @@ use crate::position::{PositionEstimate, PositionInput, smooth};
 use crate::satellites::Satellites;
 use crate::stations::{self, CarType, Station};
 use crate::stops::{self as train_stops, StopDetector};
+use crate::strapdown::{Sample, Strapdown, Velocity};
 use crate::subway::SubwayDetector;
 use crate::trips;
 use crate::walking::{Gait, RUN_MAX_MPS, WALK_MAX_MPS, WINDOW_S as WALK_WINDOW_S, WalkingDetector};
@@ -288,6 +289,23 @@ impl StopRecord {
 const USE_STOPPING_LURCH: bool = true;
 const STOP_STANDING_S: f64 = 4.0;
 
+/// The strapdown filter (see [`crate::strapdown`]): GNSS speeds' least sigma (m/s; they lag the train by up to
+/// a second), walking's speed and spread, how near (s) a GNSS measurement must be for the speed to be GNSS's,
+/// how often (ns) live its smoothed speeds are made again at most, and how much of the past it keeps then.
+const STRAP_GNSS_SIGMA_MPS: f64 = 0.3;
+const STRAP_WALK_MPS: (f64, f64) = (1.4, 0.8);
+const STRAP_GNSS_NEAR_S: f64 = 0.9;
+const STRAP_EVERY_NS: i64 = 15_000_000_000;
+/// Out of the subway, how well (m/s) the strapdown filter must know a speed for it to be used without GNSS.
+const STRAP_ELSEWHERE_MPS: f64 = 2.5;
+const STRAP_KEEP_NS: i64 = 900_000_000_000;
+/// A recorded stop's stand (s): from this after its lurch to this before its departure; with neither
+/// a departure nor doors, or the rider walking off, this long; and on a platform, at most this long before the end.
+const STRAP_SETTLED_S: f64 = 1.0;
+const STRAP_LEAVING_S: f64 = 0.7;
+const STRAP_SHORT_S: f64 = 3.0;
+const STRAP_PLATFORM_S: f64 = 10.0;
+
 /// Across a gap between two fixes at least this good (m, 68%), the smoothed speeds may cover at most
 /// [`GAP_PATH_RATIO`] times the straight distance between them, plus both accuracies and [`GAP_WANDER_MPS`]
 /// over the gap; beyond that they're scaled down to it. Indoors at Flushing (`20261020-154951`, 4:27 pm) the speed
@@ -325,8 +343,10 @@ enum Pending {
     WifiScan(Vec<String>),
     /// Microphone samples from a stream frame, with the recorder's (frame, elapsed realtime ns) timestamps.
     Audio(Box<AudioSamples>),
-    /// The magnetic field's magnitude (uT).
-    Mag(f64),
+    /// The magnetic field (uT, in the phone's frame).
+    Mag([f64; 3]),
+    /// The air pressure (hPa).
+    Pressure(f64),
     /// The registered LTE cell's ID, if any.
     Cell(Option<i64>),
     /// Android's own location (fused, from Google's cell and Wi-Fi database underground): lat, lon, accuracy (m).
@@ -407,6 +427,7 @@ impl Pending {
             Self::NetworkFix(..) => 8,
             Self::Car(_) => 9,
             Self::Transit(..) => 10,
+            Self::Pressure(_) => 11,
         }
     }
 }
@@ -457,7 +478,9 @@ fn step(
                 .subway
                 .on_fix(t_ns, fix.lat, fix.lon, fix.accuracy, fix.speed)
         }
-        Pending::Mag(b) => context.subway.on_magnetometer(t_ns, *b),
+        Pending::Mag(b) => context
+            .subway
+            .on_magnetometer(t_ns, (b[0] * b[0] + b[1] * b[1] + b[2] * b[2]).sqrt()),
         _ => {}
     }
     let in_subway = context.subway.in_subway(t_ns);
@@ -492,6 +515,7 @@ fn step_estimator(
         Pending::WifiScan(_)
         | Pending::Audio(_)
         | Pending::Mag(_)
+        | Pending::Pressure(_)
         | Pending::Cell(_)
         | Pending::NetworkFix(..)
         | Pending::Car(_)
@@ -751,6 +775,12 @@ pub struct SmoothedSpeed {
 
 pub struct Fusion {
     estimator: LiveSpeedEstimator,
+    /// The train's velocity from the IMU between stands (see [`crate::strapdown`]): the speed in the subway
+    /// without GNSS. Its speeds smoothed so far, and whether it learned of a stand since.
+    strapdown: Strapdown,
+    strapped: std::cell::RefCell<Vec<Velocity>>,
+    strapped_stale: bool,
+    next_strapped_ns: std::cell::Cell<i64>,
     navigator: Navigator,
     last_own_solution_ns: Option<i64>,
     context: Context,
@@ -909,6 +939,10 @@ impl Fusion {
     pub fn with_window(window_ns: Option<i64>) -> Self {
         Self {
             estimator: LiveSpeedEstimator::new(),
+            strapdown: Strapdown::default(),
+            strapped: Default::default(),
+            strapped_stale: false,
+            next_strapped_ns: Default::default(),
             navigator: Navigator::default(),
             last_own_solution_ns: None,
             context: Context::default(),
@@ -2325,6 +2359,7 @@ impl Fusion {
     /// A barometer reading (hPa), for going up and down (see [`crate::vertical`]).
     pub fn on_pressure(&mut self, t_ns: i64, hpa: f64) {
         self.altimeter.on_pressure(t_ns, hpa);
+        self.arrive(t_ns, Pending::Pressure(hpa));
     }
 
     /// A Bluetooth advertisement (`ScanResult`'s data and signal strength), at the time it was received;
@@ -2337,10 +2372,7 @@ impl Fusion {
 
     /// A magnetometer sample (uT), for telling the subway's traction current.
     pub fn on_magnetometer(&mut self, t_ns: i64, b: [f64; 3]) {
-        self.arrive(
-            t_ns,
-            Pending::Mag((b[0] * b[0] + b[1] * b[1] + b[2] * b[2]).sqrt()),
-        );
+        self.arrive(t_ns, Pending::Mag(b));
     }
 
     pub fn on_accel(&mut self, t_ns: i64, a: [f64; 3]) {
@@ -2377,6 +2409,7 @@ impl Fusion {
             self.settle(t, input);
         }
         if self.window_ns.is_some() {
+            self.next_strapped_ns.set(0);
             self.smooth_again();
         }
     }
@@ -2481,7 +2514,9 @@ impl Fusion {
         if let Some(before) = bound_before {
             self.buffer(t_ns, Input::MaxSpeedBefore(Box::new(before)));
             self.subway_changes.push((t_ns, self.context.in_subway));
+            self.strapdown.set_max_speed(self.context.max_speed_mps());
         }
+        self.feed_strapdown(t_ns, &input);
         self.track_stay(t_ns, &input);
         if let Pending::Accel(a) = &input
             && let Some(walking) = self
@@ -2512,6 +2547,8 @@ impl Fusion {
                 let running = gait == Some(Gait::Running);
                 self.estimator.on_walking(t_ns, running);
                 self.buffer(t_ns, Input::Walking(running));
+                self.strapdown
+                    .on_likely_speed(t_ns, STRAP_WALK_MPS.0, STRAP_WALK_MPS.1);
             }
         }
         let stop_events = match &input {
@@ -2577,7 +2614,8 @@ impl Fusion {
         }
         self.buffer(t_ns, kept);
         if sample {
-            let estimate = self.estimator.estimate(t_ns);
+            let mut estimate = self.estimator.estimate(t_ns);
+            self.strap(&mut estimate, t_ns, self.strapdown.speed());
             if estimate.initialized {
                 if self.turn != 0.0 {
                     self.position_inputs
@@ -2598,6 +2636,8 @@ impl Fusion {
                 self.smooth_again();
                 self.next_smooth_ns =
                     Some(t_ns - t_ns.rem_euclid(SMOOTH_EVERY_NS) + SMOOTH_EVERY_NS);
+            } else if self.strapped_stale && t_ns >= self.next_strapped_ns.get() {
+                self.smooth_since_gnss();
             }
         }
     }
@@ -2925,6 +2965,8 @@ impl Fusion {
     /// A likely stop found live (see [`train_stops::Event::Likely`]): it holds the live speed at 0 in the subway,
     /// unless it's a departure's pull fading or ending.
     fn on_likely_stop(&mut self, stop: train_stops::Stop) {
+        let from = stop.standing_ns();
+        self.stood(from, from + (STOP_STANDING_S * 1e9) as i64, false);
         // On a curve, no closing can be heard yet: not a stop until one is (see [`train_stops::CURVE_RAD_S`]).
         if self.context.in_subway
             && !self.departure_fade(&stop)
@@ -3185,6 +3227,7 @@ impl Fusion {
                 }
             }
         }
+        self.stood(from, to, true);
         self.estimator.on_standing(from, to);
         self.estimator.on_stopped_at(to, t_ns);
         self.buffer(to, Input::StandingSince(from));
@@ -3194,6 +3237,61 @@ impl Fusion {
                 .push((t, PositionInput::Speed(0.0, DOOR_STOP_SIGMA_MPS)));
             t += SAMPLE_EVERY_NS;
         }
+    }
+
+    /// The train stood from `from` to `to`, for [`Self::strapdown`].
+    fn stood(&mut self, from: i64, to: i64, confirmed: bool) {
+        self.strapdown.on_stand(from, to, confirmed);
+        self.strapped_stale = true;
+    }
+
+    fn feed_strapdown(&mut self, t_ns: i64, input: &Pending) {
+        match input {
+            Pending::Accel(a) => self.strapdown.on_accel(t_ns, *a),
+            Pending::Gyro(w) => self.strapdown.on_gyro(*w),
+            Pending::Mag(b) => self.strapdown.on_mag(*b),
+            Pending::Pressure(hpa) => self.strapdown.on_pressure(*hpa),
+            Pending::Fix(Fix {
+                speed: Some(speed),
+                speed_sigma: Some(sigma),
+                coasted_s: Some(coasted_s),
+                ..
+            }) => {
+                // As for the estimator: each second repeats the same error.
+                let sigma = sigma.max(STRAP_GNSS_SIGMA_MPS) * coasted_s.max(1.0).sqrt();
+                self.strapdown.on_likely_speed(t_ns, *speed, sigma);
+            }
+            Pending::Fix(_) | Pending::Measurements(_) => {
+                if let Some((t, v, sigma)) = self.estimator.last_gnss_with_sigma()
+                    && t == t_ns
+                {
+                    self.strapdown
+                        .on_speed(t_ns, v, sigma.max(STRAP_GNSS_SIGMA_MPS));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether the subway's speed without GNSS is [`Self::strapdown`]'s at `now_ns`: then `e` gets it.
+    fn strap(&self, e: &mut Estimate, now_ns: i64, speed: Option<Velocity>) -> bool {
+        let Some(v) = speed.filter(|v| {
+            self.context.in_subway || v.sigma_mps < STRAP_ELSEWHERE_MPS && !self.on_foot_at(now_ns)
+        }) else {
+            return false;
+        };
+        if self.estimator.gnss_recent(now_ns) {
+            return false;
+        }
+        let standing = self.strapdown.standing();
+        e.speed_mps = v
+            .speed_mps
+            .min(self.context.max_speed_mps().unwrap_or(f64::MAX));
+        e.sigma_mps = v.sigma_mps;
+        e.accel_mps2 = self.strapdown.accel_mps2().unwrap_or(0.0);
+        e.stopped = standing;
+        e.initialized = true;
+        true
     }
 
     /// Keeps what the position filter needs of a settled input.
@@ -3269,6 +3367,7 @@ impl Fusion {
             | Pending::WifiScan(_)
             | Pending::Audio(_)
             | Pending::Mag(_)
+            | Pending::Pressure(_)
             | Pending::Cell(_)
             | Pending::NetworkFix(..)
             | Pending::Car(_)
@@ -3316,6 +3415,12 @@ impl Fusion {
     /// confirms it, as eased braking at speed also settles (`154951`, the elevated 7).
     pub fn estimate(&self, now_ns: i64) -> Estimate {
         let mut e = self.estimate_unheld(now_ns);
+        let pending = self.pending.iter().filter_map(|(&(t, _, _), i)| match i {
+            Pending::Accel(a) => Some((t, Sample::Accel(*a))),
+            Pending::Gyro(w) => Some((t, Sample::Gyro(*w))),
+            _ => None,
+        });
+        let strapped = self.strap(&mut e, now_ns, self.strapdown.speed_after(pending));
         // Between trains the rider is on foot: standing on a platform, or walking at most at a run.
         // The IMU alone ran to the 55 mph cap standing on the platforms at 6 Av and 14 St (`20261023-193658`).
         // That bound is for the IMU alone: with recent GNSS, its speed stands, as for the subway's caps
@@ -3331,7 +3436,8 @@ impl Fusion {
             e.stopped = pace.is_none();
             return e;
         }
-        if let Some(stop) = self.likely_stop_unwalked(now_ns) {
+        // The strapdown filter takes the stop itself, unless it's sure the train was moving.
+        if !strapped && let Some(stop) = self.likely_stop_unwalked(now_ns) {
             e.accel_mps2 = 0.0;
             // Walking since the stop: the rider is moving (off the train, or along it), at the walking pace.
             match pace.filter(|_| self.walked_since(stop.t_ns)) {
@@ -3452,6 +3558,7 @@ impl Fusion {
             self.inputs.push_back((t_ns, input));
         }
         if let Some(window) = self.window_ns {
+            self.strapdown.keep_since(t_ns - STRAP_KEEP_NS);
             // Smoothed with a window's worth of GNSS after it, or too old to wait any longer.
             let measured = &self.measured;
             let smoothed = self.smoothed_measured_ns;
@@ -3491,16 +3598,7 @@ impl Fusion {
                 }
                 let value = match self.recent.front() {
                     Some(s) if s.elapsed_realtime_ns == t => self.recent.pop_front().unwrap(),
-                    _ => combine(
-                        t,
-                        f,
-                        &Passed {
-                            speed_mps: f.speed_mps,
-                            sigma_mps: f.sigma_mps,
-                            accel_mps2: f.accel_mps2,
-                            initialized: false,
-                        },
-                    ),
+                    _ => forward_only(t, f),
                 };
                 self.frozen_distance.add(&value);
                 self.frozen.push(value);
@@ -3948,12 +4046,113 @@ impl Fusion {
             .zip(&pass.passed)
             .map(|((t, f), b)| combine(*t, f, b))
             .collect();
-        bound_gaps(
-            &mut out,
-            &self.gap_fixes,
-            &self.gap_steps,
-            &self.subway_changes,
-        );
+        // Live with GNSS, only what's behind the last gap can change, and a new stand makes it stale.
+        if self.window_ns.is_none() || self.now_ns >= self.next_strapped_ns.get() {
+            self.smooth_strapped();
+        }
+        self.overlay_strapped(&mut out);
+        self.bound(&mut out);
+        accel_from_speeds(&mut out);
+        out
+    }
+
+    /// The stands for the strapdown filter over its steps: the stops recorded, from the lurch to the departure.
+    fn stands(&self, since: i64) -> Vec<(i64, i64)> {
+        let s_ns = |s: f64| (s * 1e9) as i64;
+        self.records()
+            .since(since)
+            .filter_map(|r| {
+                let from = r.stopped_ns + s_ns(STRAP_SETTLED_S);
+                let short = from + s_ns(STRAP_SHORT_S);
+                let to = if r.alighted_ns.is_some() {
+                    short
+                } else if let Some(d) = r.departed_ns {
+                    d - s_ns(STRAP_LEAVING_S)
+                } else {
+                    r.doors_closed_ns.unwrap_or(short)
+                };
+                let from = if r.on_platform {
+                    from.max(to - s_ns(STRAP_PLATFORM_S))
+                } else {
+                    from
+                };
+                (to > from).then_some((from, to.min(from + s_ns(RECORD_MAX_DWELL_S))))
+            })
+            .collect()
+    }
+
+    /// Smooths [`Self::strapdown`]'s speeds again over what it keeps.
+    fn smooth_strapped(&self) {
+        let Some(first) = self.strapdown.first_ns() else {
+            return;
+        };
+        self.next_strapped_ns.set(self.now_ns + STRAP_EVERY_NS);
+        let new = self.strapdown.smoothed(&self.stands(first));
+        let mut kept = self.strapped.borrow_mut();
+        // Those from before what it keeps stay as they were last smoothed.
+        let from = kept.partition_point(|v| v.t_ns < first);
+        kept.truncate(from);
+        kept.extend(new);
+    }
+
+    /// Whether the rider's steps were detected about `t`: it's their pace then, not a train's.
+    fn on_foot_at(&self, t: i64) -> bool {
+        let i = self
+            .gap_steps
+            .partition_point(|&(at, _)| at < t - GAP_STEP_WINDOW_NS);
+        self.gap_steps
+            .get(i)
+            .is_some_and(|&(at, _)| at <= t + GAP_STEP_WINDOW_NS)
+    }
+
+    /// Puts the strapdown filter's speeds in `out` where the train was in the subway without GNSS.
+    fn overlay_strapped(&self, out: &mut [SmoothedSpeed]) {
+        let kept = self.strapped.borrow();
+        let near = (STRAP_GNSS_NEAR_S * 1e9) as i64;
+        for s in out {
+            let t = s.elapsed_realtime_ns;
+            let m = self.measured.partition_point(|&m| m < t);
+            let gnss = [m.checked_sub(1), Some(m)]
+                .into_iter()
+                .flatten()
+                .filter_map(|i| self.measured.get(i))
+                .any(|&m| (m - t).abs() < near);
+            if gnss {
+                continue;
+            }
+            let in_subway = self.in_subway_at(t);
+            let i = kept.partition_point(|v| v.t_ns < t);
+            let (Some(a), Some(b)) = (i.checked_sub(1).and_then(|i| kept.get(i)), kept.get(i))
+            else {
+                continue;
+            };
+            if !in_subway && (b.sigma_mps > STRAP_ELSEWHERE_MPS || self.on_foot_at(t)) {
+                continue;
+            }
+            let f = (t - a.t_ns) as f64 / (b.t_ns - a.t_ns).max(1) as f64;
+            s.speed_mps = (a.speed_mps + (b.speed_mps - a.speed_mps) * f).min(SUBWAY_MAX_SPEED_MPS);
+            s.sigma_mps = a.sigma_mps + (b.sigma_mps - a.sigma_mps) * f;
+        }
+    }
+
+    /// The window's speeds since the last GNSS, from [`Self::strapdown`], without the backward pass:
+    /// underground, only what a new stand tells of has changed.
+    fn smooth_since_gnss(&mut self) {
+        self.strapped_stale = false;
+        self.smooth_strapped();
+        let last = self.recent.back().map(|s| s.elapsed_realtime_ns);
+        let from = last.map_or(0, |last| self.forward.partition_point(|&(t, _)| t <= last));
+        let mut out: Vec<SmoothedSpeed> = self.recent.iter().copied().collect();
+        out.extend(self.forward.range(from..).map(|(t, f)| forward_only(*t, f)));
+        self.overlay_strapped(&mut out);
+        self.bound(&mut out);
+        accel_from_speeds(&mut out);
+        self.recent = out.into();
+    }
+
+    /// Bounds the speeds by the fixes around a gap, and holds them to the track between stations.
+    fn bound(&self, out: &mut [SmoothedSpeed]) {
+        bound_gaps(out, &self.gap_fixes, &self.gap_steps, &self.subway_changes);
         if self.track_hold {
             // Only legs within the window are held, and a leg starts within a dwell of its first stop: the records
             // and good fixes from a dwell before the window, so a tick costs the same however long the ride.
@@ -3963,10 +4162,8 @@ impl Fusion {
             let records: Vec<StopRecord> = self.records().since(from).cloned().collect();
             let fixes = &self.good_fixes[self.good_fixes.partition_point(|&t| t <= from)..];
             let (legs, _) = crate::track::legs(&records, fixes, None);
-            crate::track::hold_to_track(&mut out, &legs);
+            crate::track::hold_to_track(out, &legs);
         }
-        accel_from_speeds(&mut out);
-        out
     }
 }
 
@@ -4160,6 +4357,17 @@ impl Distance {
         let (last, _) = self.last?;
         (last > first).then(|| self.meters / ((last - first) as f64 * 1e-9))
     }
+}
+
+/// A forward estimate with no backward pass over it yet.
+fn forward_only(t: i64, f: &Estimate) -> SmoothedSpeed {
+    let passed = Passed {
+        speed_mps: f.speed_mps,
+        sigma_mps: f.sigma_mps,
+        accel_mps2: f.accel_mps2,
+        initialized: false,
+    };
+    combine(t, f, &passed)
 }
 
 fn combine(t: i64, f: &Estimate, b: &Passed) -> SmoothedSpeed {
