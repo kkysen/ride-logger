@@ -2026,7 +2026,11 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
       Listed twice, a few seconds apart, 49 times over 75 rides: a stop guessed or moved before its lurch was decided on. Fixed: 1 left.
       Standing still after a leg the live speed missed or that was crawled, done (2026-12-26): tapped stops with none listed 42 to 36 of 518,
       and to 33 with those where the smoothed speed stood 15 s or more between two others.
-      By now 29 are left (item 31), and 14 have the replayed speed at 0 there: mostly no stillness found, or steps just before (`data/work/i64/missctx.py`, `whymiss.py`).
+      By then 29 were left (item 31), and 14 had the replayed speed at 0 there: mostly no stillness found, or steps just before (`data/work/i64/missctx.py`, `whymiss.py`).
+      Those the rider got off at, done (`e105ff4`): the walk off was taken for leaving the stop before, though the train had ridden on. 29 to 24.
+      Left of the 24: York St (Thu Oct 22, 6:18 pm) is found to the second, then left out of the list;
+      a few are listed 26 to 40 s late, as the speed is still high coming in (Bedford Av, Canal St, Crown Hts-Utica Av).
+      A false stop 6 s after leaving Hoyt-Schermerhorn Sts (Fri Nov 27, 6:20 pm), with doors heard, is older than these.
     - Legs far off their track's length: 61 of 420 to 30 of 445. With GNSS above ground, most such legs have a wrong stop or station, not speed.
       Long legs the speed sags over are now held to the track by its sigmas (`c563a15`): 90th percentile 3.53 to 3.09 mph.
     - Waiting for a train, the speed drifted to the 55 mph cap, and the next train left at that (item 52). Done (`273968a`):
