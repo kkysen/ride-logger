@@ -92,10 +92,12 @@ struct Tuning {
     steady: f64,
     /// The same over one second, for the live speed to leave a stand.
     leaving: f64,
-    /// Live, how surprising (as a chi-squared) a stand may be.
-    /// More for each second it lasts, and once confirmed.
+    /// Live, how surprising (in sigmas) a stand may be, how much more once confirmed,
+    /// and for how still the phone was (per log ratio).
     live_surprise: f64,
-    per_s: f64,
+    known: f64,
+    live_still: f64,
+    /// Offline, how much more a confirmed stand must cost (as a chi-squared) to be dropped.
     confirmed: f64,
     /// A stand nothing told of: at most this slow (m/s), plus this many sigmas, known at least this well,
     /// and for this many steps.
@@ -135,8 +137,9 @@ impl Default for Tuning {
             drop: 160.0,
             steady: 0.22,
             leaving: 0.45,
-            live_surprise: 9.0,
-            per_s: 2.0,
+            live_surprise: 4.4,
+            known: 1.1,
+            live_still: 1.8,
             confirmed: 30.0,
             find_speed: 1.5,
             find_sigmas: 1.0,
@@ -277,13 +280,13 @@ impl Stand {
         }
     }
 
-    /// The most surprising (as a chi-squared) it may be: more the longer it lasts.
+    /// The most surprising (as a chi-squared) it may be: more the stiller the phone was in it, by a logistic fit
+    /// to the stands found on the rides, against the smoothed speeds (`data/work/i64/standfit.py`).
     fn allowed(&self, g: &Tuning) -> f64 {
-        let s = (self.to_ns - self.from_ns) as f64 * 1e-9;
-        let known = if self.confirmed { g.confirmed } else { 0.0 };
-        // Not under what's hardly moving: a phone shaken in a hand looks like a moving train.
-        (g.live_surprise + g.per_s * s + known + 2.0 * g.still * self.evidence.min(g.still_most))
-            .max(4.0)
+        let known = if self.confirmed { g.known } else { 0.0 };
+        (g.live_surprise + known + g.live_still * self.evidence.clamp(-10.0, 10.0))
+            .max(1.0)
+            .powi(2)
     }
 }
 
