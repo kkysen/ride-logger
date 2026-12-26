@@ -1161,6 +1161,12 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
     The 6 shown for 11:30 on a 5, done (2026-12-26), not on the phone (Tue Oct 27, 10:04 pm): matched at 125 St alone,
     then kept through five stops with no cell. After two such stops, a route from a single named stop isn't shown.
     Over all 75 rides, 8.3% of the time riding with a route that doesn't stop at every station of the train (9.0% before).
+    The M60 taken as the subway, done (2026-12-26), not on the phone (Tue Nov 3, 1:47 pm; Sat Nov 7, 2:29 pm; Mon Nov 9, 12:50 pm):
+    a station's Wi-Fi reaches the street, so each stop and light near an entrance on 125 St was "subway".
+    After a good fix while moving off open track, that Wi-Fi counts only once good fixes stop for 4 s.
+    Also ends stations flickering on while walking by. The route is right for 59.1% of the time riding (58.8% before).
+    Worse on Mon Nov 9, 4:16 pm: 59 St entered fast is noticed 10 s later, and the 1 is shown 3:30 later.
+    Left: the bus still counts as a subway at Astoria Blvd, by the elevated N/W (within 60 m of its track).
 22. Missed transfers and switches: 3 to 1 (Thu Oct 29, 4:29 pm); "switched to Q" (Tue Nov 3, 6:01 pm; Sat Nov 7, 5:59 pm).
     Looked into (2026-11-08, `skip_still`), nothing fixed: all three are changes across the platform
     with almost no steps (7 s, 17 s; at 96 St the rider stood 1:42), so no walk off is found

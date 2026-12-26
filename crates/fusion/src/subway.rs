@@ -22,6 +22,8 @@ const SUBWAY_SSID_PREFIXES: &[&str] = &["OFMTA", "TW_Survey_"];
 const SUBWAY_WIFI_HOLD_NS: i64 = 60_000_000_000;
 /// A fix this recent and this good means GNSS is working, so not underground.
 const FIX_HOLD_NS: i64 = 10_000_000_000;
+/// Off a street and into a station: no good fix for this long, as they come every second.
+const STREET_HOLD_NS: i64 = 4_000_000_000;
 const GOOD_FIX_ACCURACY_M: f64 = 50.0;
 /// The subway's track above ground, from `python/experiments/open_track.py` (MTA GTFS shapes between stations that
 /// are elevated, on a viaduct or embankment, at grade, or in an open cut, and OpenStreetMap's subway track not in a
@@ -33,6 +35,8 @@ const OPEN_TRACK: &[u8] = include_bytes!("../data/open_track.bin");
 /// it counts for [`ON_TRACK_HOLD_NS`]. Elevated lines see street Wi-Fi and keep GNSS, so nothing else catches them.
 const ON_TRACK_M: f64 = 25.0;
 const ON_TRACK_MPS: f64 = 5.0;
+/// A good fix while moving this far (m) from open track isn't a train on it, whose fixes can be this far off.
+const OFF_TRACK_M: f64 = 60.0;
 const ON_TRACK_HOLD_NS: i64 = 30_000_000_000;
 /// Open track points (1e-5 degrees) by grid cell (1e-3 degrees), for nearest-point lookups.
 type TrackGrid = std::collections::HashMap<(i32, i32), Vec<(i32, i32)>>;
@@ -100,6 +104,8 @@ pub struct SubwayDetector {
     /// The latest good fix while moving, and the latest on open track (see [`ON_TRACK_M`]).
     last_moving_fix_ns: Option<i64>,
     last_on_track_ns: Option<i64>,
+    /// Whether the latest good fix while moving was well off open track: on a street, or a road.
+    on_street: bool,
     /// The current magnetometer window: its start, and the count, sum, and sum of squares of |B| (uT).
     mag_window: Option<(i64, f64, f64, f64)>,
     last_mag_burst_ns: Option<i64>,
@@ -130,6 +136,7 @@ impl SubwayDetector {
             self.last_good_fix_ns = Some(t_ns);
             if speed_mps.is_some_and(|v| v >= MOVING_MPS) {
                 self.last_moving_fix_ns = Some(t_ns);
+                self.on_street = open_track_m(lat, lon).is_none_or(|d| d > OFF_TRACK_M);
             }
             if speed_mps.is_some_and(|v| v >= ON_TRACK_MPS)
                 && accuracy_m.is_some_and(|a| a <= ON_TRACK_M)
@@ -169,7 +176,10 @@ impl SubwayDetector {
         let wifi = recent(self.last_subway_wifi_ns, SUBWAY_WIFI_HOLD_NS)
             && !self
                 .last_moving_fix_ns
-                .is_some_and(|m| self.last_subway_wifi_ns.is_some_and(|w| m > w));
+                .is_some_and(|m| self.last_subway_wifi_ns.is_some_and(|w| m > w))
+            // A station's Wi-Fi reaches the street: the M60 was in the subway at each stop and light on 125 St
+            // (Tue Nov 3, 1:47 pm). Going down into the station ends the good fixes.
+            && !(self.on_street && recent(self.last_good_fix_ns, STREET_HOLD_NS));
         wifi || recent(self.last_on_track_ns, ON_TRACK_HOLD_NS)
             || (!recent(self.last_good_fix_ns, FIX_HOLD_NS)
                 && self.last_scan_networks.is_some_and(|n| n < FEW_NETWORKS)
@@ -251,6 +261,19 @@ mod tests {
         assert!(d.in_subway(10 * S));
         d.on_fix(20 * S, 40.0, -74.5, Some(5.0), Some(8.0));
         assert!(!d.in_subway(20 * S));
+    }
+
+    #[test]
+    fn a_bus_standing_by_a_station_is_not_in_the_subway() {
+        let mut d = SubwayDetector::default();
+        // On 125 St by the 2 and 3, moving, then standing, with the station's Wi-Fi heard.
+        d.on_fix(0, 40.8078, -73.9455, Some(5.0), Some(8.0));
+        d.on_fix(10 * S, 40.8078, -73.9455, Some(5.0), Some(0.0));
+        d.on_wifi_scan(10 * S, ["BoldynWiFi"]);
+        assert!(!d.in_subway(12 * S));
+        // Off the bus and down into the station: no more good fixes.
+        d.on_wifi_scan(60 * S, ["BoldynWiFi"]);
+        assert!(d.in_subway(62 * S));
     }
 
     #[test]
