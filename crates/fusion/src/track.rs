@@ -11,7 +11,7 @@ use crate::fusion::{SmoothedSpeed, StopRecord};
 use crate::live_speed::{SUBWAY_MAX_SPEED_MPS, subway_accel_limits};
 use crate::position::PositionEstimate;
 use crate::stations::{Station, meters};
-use crate::trips::{line_of_route, stop_ids};
+use crate::trips::{line_of_route, own_stop_ids, stop_ids};
 
 const TRACK: &[u8] = include_bytes!("../data/subway_track.bin");
 
@@ -609,6 +609,92 @@ pub fn next_station_m(from: &Station, prev: Option<&Station>, lines: &[String]) 
     best
 }
 
+/// How far (as a share, and m) the distance covered may be from a station's along the track for it to be that one,
+/// and how much further off (m) than that any other must be. The filter's distances are good to a few percent.
+const ALONG_WITHIN: (f64, f64) = (0.08, 60.0);
+const ALONG_ONLY_M: f64 = 100.0;
+
+/// The station a train is at, `covered_m` along the track after leaving `from`: away from `prev`, or toward `to`,
+/// where the shape stops there, on any shape of one of `lines` (any, if none): one that stops at neither
+/// doesn't tell which way.
+/// None if none is that far, several are about that far, or some of those trains don't stop there.
+pub fn station_along(
+    from: &Station,
+    prev: Option<&Station>,
+    to: Option<&Station>,
+    lines: &[String],
+    covered_m: f64,
+) -> Option<&'static Station> {
+    let ids_from = stop_ids(from);
+    let ids_prev = prev.map(stop_ids).unwrap_or_default();
+    let ids_to = to.map(stop_ids).unwrap_or_default();
+    // Each with the stop after it.
+    let mut found: Vec<(f64, &'static str, Option<&'static str>)> = Vec::new();
+    for shape in shapes() {
+        if !lines.is_empty() && !lines.contains(&line_of_route(&shape.route)) {
+            continue;
+        }
+        let find = |ids: &[&str]| {
+            shape
+                .stops
+                .iter()
+                .position(|(id, _)| ids.contains(&id.as_str()))
+        };
+        let Some(k) = find(&ids_from) else {
+            continue;
+        };
+        let (p, t) = (find(&ids_prev), find(&ids_to));
+        if to.is_some() && t.is_none() {
+            continue;
+        }
+        let here = shape.along[shape.stops[k].1];
+        for (j, (id, i)) in shape.stops.iter().enumerate() {
+            let onward = j != k
+                && p.or(t).is_some()
+                && p.is_none_or(|p| p == k || (p < k) == (j > k))
+                && t.is_none_or(|t| (j > k) == (t > k) && (j < t) == (k < t) && j != t);
+            if onward {
+                let next = if j > k {
+                    j.checked_add(1)
+                } else {
+                    j.checked_sub(1)
+                };
+                let next = next
+                    .and_then(|n| shape.stops.get(n))
+                    .map(|(n, _)| n.as_str());
+                found.push(((shape.along[*i] - here).abs(), id, next));
+            }
+        }
+    }
+    let off = |d: f64| (d - covered_m).abs();
+    let &(best, id, _) = found.iter().min_by(|a, b| off(a.0).total_cmp(&off(b.0)))?;
+    let station = |id: &str| {
+        crate::stations::all()
+            .iter()
+            .find(|s| own_stop_ids(s).contains(&id))
+    };
+    let at = station(id)?;
+    let only = found
+        .iter()
+        .filter(|&&(d, other, _)| other != id && off(d) < off(best) + ALONG_ONLY_M)
+        .all(|&(_, other, _)| station(other).is_some_and(|s| s.name == at.name));
+    // An express runs through it, to the next stop.
+    let next: Vec<&str> = found
+        .iter()
+        .filter(|f| f.1 == id)
+        .filter_map(|f| f.2)
+        .collect();
+    let skipped = shapes()
+        .iter()
+        .filter(|s| lines.is_empty() || lines.contains(&line_of_route(&s.route)))
+        .any(|s| {
+            let stops = |x: &str| s.stops.iter().any(|(id, _)| id == x);
+            !stops(id) && next.iter().any(|n| stops(n)) && ids_from.iter().any(|x| stops(x))
+        });
+    let near = off(best) <= ALONG_WITHIN.0 * covered_m + ALONG_WITHIN.1;
+    (near && only && !skipped).then_some(at)
+}
+
 /// The least time (s) a train takes over `length_m` of track from a stand to a stand (see [`fastest_s`]).
 pub fn least_s(length_m: f64) -> f64 {
     fastest_s(length_m)
@@ -1013,6 +1099,36 @@ mod tests {
         )
         .unwrap();
         assert!(ahead.iter().all(|a| a.1), "{ahead:?}");
+    }
+
+    #[test]
+    fn a_station_by_the_distance_to_it() {
+        let f = ["F".to_string()];
+        let (york, jay) = (station("York St", "F"), station("Jay St-MetroTech", "F"));
+        let name = |s: Option<&Station>| s.map(|s| s.name.clone());
+        // Sat Nov 14, 7:01 pm, whose radio named none from York St to Broadway-Lafayette St.
+        let at = station_along(york, Some(jay), None, &f, 1683.0);
+        assert_eq!(name(at).as_deref(), Some("East Broadway"));
+        let at = station_along(at.unwrap(), Some(york), None, &f, 576.0);
+        assert_eq!(name(at).as_deref(), Some("Delancey St-Essex St"));
+        // Under the river, there's none.
+        assert_eq!(name(station_along(york, Some(jay), None, &f, 900.0)), None);
+        // Not known which way it went, but for a later stop.
+        let ones = ["1".to_string()];
+        let times_sq = station("Times Sq-42 St", "1");
+        let at = |to| name(station_along(times_sq, None, to, &ones, 660.0));
+        assert_eq!(at(None), None);
+        assert_eq!(
+            at(Some(station("14 St", "1"))).as_deref(),
+            Some("34 St-Penn Station")
+        );
+        // The 3 runs through Franklin St, where the 2 stops at night.
+        let express = ["2".to_string(), "3".to_string()];
+        let (from, before) = (station("14 St", "2"), station("34 St-Penn Station", "2"));
+        assert_eq!(
+            name(station_along(from, Some(before), None, &express, 2067.0)),
+            None
+        );
     }
 
     #[test]

@@ -304,6 +304,8 @@ const JUDGED_AFTER_S: f64 = 75.0;
 /// The filter's speed (m/s) in a stand, and a stop this close (s) to one is of it.
 const STOOD_MPS: f64 = 0.5;
 const STOOD_NEAR_S: f64 = 10.0;
+/// How many of the stops found last the one before a stop is looked for in: they aren't all found in order.
+const STOP_BEFORE_OF: usize = 4;
 /// A stop found from the phone standing still: clear of any found stop by this much (s) before it,
 /// decided once a lurch then would have been, and with no steps this long (s) before it (a rider on a platform).
 const STILL_CLEAR_S: f64 = 25.0;
@@ -805,6 +807,8 @@ pub struct Fusion {
     next_strapped_ns: std::cell::Cell<i64>,
     /// How many of `train_stops` were judged (see [`Self::stops_ridden_through`]).
     stops_judged: usize,
+    /// How far (m) the train came to a stop from the one before it, by their numbers in `train_stops`.
+    stop_ways_m: HashMap<usize, (usize, f64)>,
     navigator: Navigator,
     last_own_solution_ns: Option<i64>,
     context: Context,
@@ -968,6 +972,7 @@ impl Fusion {
             strapped_stale: false,
             next_strapped_ns: Default::default(),
             stops_judged: 0,
+            stop_ways_m: Default::default(),
             navigator: Navigator::default(),
             last_own_solution_ns: None,
             context: Context::default(),
@@ -2827,7 +2832,7 @@ impl Fusion {
     /// unless its doors closed before then, or that stop was found too: then this one wasn't one.
     fn stops_ridden_through(&mut self, t_ns: i64) {
         let s_ns = |s: f64| (s * 1e9) as i64;
-        while let Some(&(stop, named, in_subway)) = self.train_stops.get(self.stops_judged) {
+        while let Some(&(stop, _, in_subway)) = self.train_stops.get(self.stops_judged) {
             if t_ns < stop.t_ns + s_ns(JUDGED_AFTER_S) {
                 return;
             }
@@ -2839,54 +2844,134 @@ impl Fusion {
             let speeds = self
                 .strapdown
                 .smoothed_lately(&self.stands(stop.t_ns - s_ns(RECORD_MAX_DWELL_S)));
-            let after = |s: f64| speeds.partition_point(|v| v.t_ns < stop.t_ns + s_ns(s));
-            let rode = &speeds[after(1.0)..after(RODE_ON_S)];
-            if rode.is_empty()
-                || rode
-                    .iter()
-                    .any(|v| v.speed_mps < RODE_ON_MPS.max(4.0 * v.sigma_mps))
-            {
-                continue;
-            }
-            let stood = speeds[after(RODE_ON_S)..after(EARLY_LURCH_S)]
+            self.stop_ridden_through(k, &speeds);
+            self.name_by_distance(k, &speeds);
+        }
+    }
+
+    /// Moves the stop numbered `k`, if the train rode on through it by `speeds` (see [`Self::stops_ridden_through`]).
+    fn stop_ridden_through(&mut self, k: usize, speeds: &[Velocity]) {
+        let s_ns = |s: f64| (s * 1e9) as i64;
+        let (stop, named, in_subway) = self.train_stops[k];
+        let after = |s: f64| speeds.partition_point(|v| v.t_ns < stop.t_ns + s_ns(s));
+        let rode = &speeds[after(1.0)..after(RODE_ON_S)];
+        if rode.is_empty()
+            || rode
                 .iter()
-                .find(|v| v.speed_mps < STOOD_MPS)
-                .map(|v| v.t_ns);
-            let Some(stood) = stood else {
-                self.train_stops[k].0.moving = true;
-                continue;
+                .any(|v| v.speed_mps < RODE_ON_MPS.max(4.0 * v.sigma_mps))
+        {
+            return;
+        }
+        let stood = speeds[after(RODE_ON_S)..after(EARLY_LURCH_S)]
+            .iter()
+            .find(|v| v.speed_mps < STOOD_MPS)
+            .map(|v| v.t_ns);
+        let Some(stood) = stood else {
+            self.train_stops[k].0.moving = true;
+            return;
+        };
+        let near = recent(
+            &self.train_stops,
+            |x| x.0.t_ns,
+            stop.t_ns,
+            s_ns(RECORDS_SETTLE_S),
+        );
+        if near
+            .iter()
+            .any(|(s, ..)| s.t_ns > stop.t_ns && s.t_ns < stood + s_ns(STOOD_NEAR_S))
+        {
+            self.train_stops[k].0.moving = true;
+            return;
+        }
+        let closed = &self.door_cycles[self
+            .door_cycles
+            .partition_point(|c| c.close_ns <= stop.t_ns)..];
+        if closed.first().is_some_and(|c| c.close_ns <= stood) {
+            return;
+        }
+        let station = self
+            .station_at(self.standing_at(stood))
+            .map(|s| stations::on_lines(s, &self.riding_lines(stood)));
+        self.train_stops[k] = (
+            train_stops::Stop {
+                t_ns: stood,
+                moving: false,
+                ..stop
+            },
+            station.or(named),
+            in_subway,
+        );
+    }
+
+    /// Names the stop numbered `k` if the radio didn't, by how far the train came from the last one named,
+    /// along the riding lines' track; and if it did, those since the one named before it.
+    fn name_by_distance(&mut self, k: usize, speeds: &[Velocity]) {
+        let (stop, named, _) = self.train_stops[k];
+        if stop.moving {
+            return;
+        }
+        let last = (0..k)
+            .rev()
+            .take(STOP_BEFORE_OF)
+            .filter(|&i| {
+                let (s, _, in_subway) = &self.train_stops[i];
+                *in_subway && !s.moving && s.t_ns < stop.t_ns
+            })
+            .max_by_key(|&i| self.train_stops[i].0.t_ns);
+        let Some(last) = last else {
+            return;
+        };
+        // From its departure, if felt: the speeds may only reach back that far.
+        let from = self.train_stops[last].0.t_ns;
+        let from = self
+            .departed_after(from)
+            .filter(|&d| d < stop.t_ns)
+            .unwrap_or(from);
+        let covers = speeds.first().is_some_and(|v| v.t_ns <= from);
+        if !covers || self.walked(from, stop.t_ns) {
+            return;
+        }
+        let a = speeds.partition_point(|v| v.t_ns < from);
+        let b = speeds.partition_point(|v| v.t_ns <= stop.t_ns);
+        let way: f64 = speeds[a..b.max(a)]
+            .windows(2)
+            .map(|w| {
+                (w[0].speed_mps + w[1].speed_mps) / 2.0 * (w[1].t_ns - w[0].t_ns) as f64 * 1e-9
+            })
+            .sum();
+        self.stop_ways_m.insert(k, (last, way));
+        // Back along those found so, to the last named: each stop and how far it is from that one.
+        let mut unnamed = vec![(k, way)];
+        let mut at = last;
+        while self.train_stops[at].1.is_none() {
+            let Some(&(before, way)) = self.stop_ways_m.get(&at) else {
+                return;
             };
-            let near = recent(
-                &self.train_stops,
-                |x| x.0.t_ns,
-                stop.t_ns,
-                s_ns(RECORDS_SETTLE_S),
-            );
-            if near
-                .iter()
-                .any(|(s, ..)| s.t_ns > stop.t_ns && s.t_ns < stood + s_ns(STOOD_NEAR_S))
-            {
-                self.train_stops[k].0.moving = true;
+            for u in &mut unnamed {
+                u.1 += way;
+            }
+            unnamed.push((at, way));
+            at = before;
+        }
+        let Some(origin) = self.train_stops[at].1 else {
+            return;
+        };
+        let lines = self.riding_lines(self.train_stops[at].0.t_ns);
+        // Another station before that one, for which way the train goes.
+        let mut prev = None;
+        while prev.is_none()
+            && let Some(&(before, _)) = self.stop_ways_m.get(&at)
+        {
+            prev = self.train_stops[before]
+                .1
+                .filter(|s| !stations::same_complex(s, origin));
+            at = before;
+        }
+        for (i, way) in unnamed {
+            if self.train_stops[i].1.is_some() {
                 continue;
             }
-            let closed = &self.door_cycles[self
-                .door_cycles
-                .partition_point(|c| c.close_ns <= stop.t_ns)..];
-            if closed.first().is_some_and(|c| c.close_ns <= stood) {
-                continue;
-            }
-            let station = self
-                .station_at(self.standing_at(stood))
-                .map(|s| stations::on_lines(s, &self.riding_lines(stood)));
-            self.train_stops[k] = (
-                train_stops::Stop {
-                    t_ns: stood,
-                    moving: false,
-                    ..stop
-                },
-                station.or(named),
-                in_subway,
-            );
+            self.train_stops[i].1 = crate::track::station_along(origin, prev, named, &lines, way);
         }
     }
 

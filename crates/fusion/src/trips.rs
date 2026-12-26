@@ -76,7 +76,7 @@ pub fn stop_ids(station: &Station) -> Cow<'static, [&'static str]> {
 const OWN_M: f64 = 1.0;
 
 /// The GTFS stop IDs of the station's own platform, not the rest of its complex.
-fn own_stop_ids(station: &Station) -> Cow<'static, [&'static str]> {
+pub(crate) fn own_stop_ids(station: &Station) -> Cow<'static, [&'static str]> {
     static IDS: PerStation<&'static str> = PerStation::new(|s| stop_ids_within(s, OWN_M));
     IDS.get(station)
 }
