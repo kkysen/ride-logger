@@ -1153,6 +1153,11 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
     Replayed (`skip_still`): the W from Broadway through Queensboro Plaza, Lexington Av/59 St, 5 Av/59 St and 57 St-7 Av,
     but for 10 s walking blips (6:12:43, 6:13:33, 6:19:03 pm), and still the W at Times Sq on the Q (item 22);
     Thu Oct 29, 4:29 pm, Sat Oct 31, 4:58 pm and Sat Nov 7 (2:29 pm, 5:59 pm) unchanged.
+    The N or W lost from Queensboro Plaza on, done (2026-12-26), not on the phone (Mon Nov 9, 4:16 pm; Tue Nov 3, 6:01 pm;
+    Sat Nov 7, 5:59 pm): the radio names Queens Plaza there, 300 m off, where neither stops, which ruled the trip out.
+    A station named within 400 m of a stop while the train is there no longer does.
+    Over all 75 rides (`data/work/i64/statuses.sh`), the route shown stops at every station of the train for 58.9% of the time riding
+    (57.3% before), none is shown for 32.1%, and one that doesn't for 9.0%, some of it real (the A running local).
 22. Missed transfers and switches: 3 to 1 (Thu Oct 29, 4:29 pm); "switched to Q" (Tue Nov 3, 6:01 pm; Sat Nov 7, 5:59 pm).
     Looked into (2026-11-08, `skip_still`), nothing fixed: all three are changes across the platform
     with almost no steps (7 s, 17 s; at 96 St the rider stood 1:42), so no walk off is found

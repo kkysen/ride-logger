@@ -28,6 +28,9 @@ const AMBIGUOUS_S: f64 = 15.0;
 /// How far (s) a trip's times can be from when the radio named a station it stops at or runs through:
 /// [`SLACK_S`], and the radio names a station up to 30 s late.
 const NAMED_SLACK_S: i64 = SLACK_S + 30;
+/// How far (m) from a trip's stop another station named there can be (see [`Trips::next_door`]): Queens Plaza is
+/// 300 m from Queensboro Plaza. Less than from one stop to the next: 103 St is 640 m from 96 St.
+const NEXT_DOOR_M: f64 = 400.0;
 
 /// A station the radio named, from `first_ns` to `last_ns` (elapsed realtime ns).
 #[derive(Clone, Copy, Debug)]
@@ -366,6 +369,20 @@ impl Trips {
                 .any(|at| Self::passes(trip, station, at, NAMED_SLACK_S))
     }
 
+    /// Whether the trip was, all of `first` to `last` (unix s), at a stop within [`NEXT_DOOR_M`] of `station`,
+    /// whose cells reach there: the N was lost at Queensboro Plaza, as the radio named Queens Plaza, 300 m off
+    /// (Mon Nov 9, 4:16 pm), and nothing matched again on the way to 57 St-7 Av.
+    /// Named for longer, the rider walked over there, for the R (Mon Nov 23, 2:47 pm).
+    /// Taken only for a trip looked for at two or more stops: with one, the rider may have just walked there.
+    fn next_door(trip: &Trip, station: &Station, first: i64, last: i64) -> bool {
+        trip.stops.iter().any(|(id, &(a, d))| {
+            a <= first + NAMED_SLACK_S
+                && d >= last - NAMED_SLACK_S
+                && stop_position(id)
+                    .is_some_and(|at| meters(at, (station.lat, station.lon)) <= NEXT_DOOR_M)
+        })
+    }
+
     /// The trip `trip_id` at `station`'s complex (elapsed realtime ns): its last time there, and the first poll
     /// that no longer listed it there, if one has: the train had left by then.
     pub fn left_from(&self, trip_id: &str, station: &Station) -> Option<(i64, Option<i64>)> {
@@ -599,9 +616,10 @@ impl Trips {
                 || (error(last).is_none() && !ran_through(trip, last_rider))
                 || passed.iter().any(|p| Self::stops_at(trip, p))
                 || !in_order(trip)
-                || !named
-                    .iter()
-                    .all(|&(first, last, s)| Self::went_by(trip, s, first, last))
+                || !named.iter().all(|&(first, last, s)| {
+                    Self::went_by(trip, s, first, last)
+                        || (rider.len() > 1 && Self::next_door(trip, s, first, last))
+                })
             {
                 continue;
             }
@@ -1099,6 +1117,46 @@ mod tests {
             Some("3")
         );
         assert_eq!(shown(&[here("103 St", "1", 260)]), None);
+    }
+
+    #[test]
+    fn the_station_next_door_named_during_a_stop_does_not_rule_it_out() {
+        // Mon Nov 9, 4:16 pm: the N stops at Queensboro Plaza as the radio names Queens Plaza, 300 m off.
+        let t0 = 1_793_000_000;
+        let offset = 1_000_000_000_000i64;
+        let mut trips = Trips::default();
+        trips.on_poll(
+            offset,
+            t0 * 1000,
+            vec![
+                stop("N", "N", "R05", t0),
+                stop("N", "N", "R06", t0 + 90),
+                stop("N", "N", "R08", t0 + 170),
+                stop("N", "N", "R09", t0 + 300),
+            ],
+        );
+        let at = |s: i64| offset + s * 1_000_000_000;
+        let rider = |s: i64, name| RiderStop {
+            stopped_ns: at(s),
+            departed_ns: Some(at(s + 30)),
+            station: named(name, "N"),
+        };
+        let stops = [rider(0, "Broadway"), rider(90, "36 Av")];
+        let shown = |stops: &[RiderStop], from: i64, to: i64| {
+            let queens_plaza = Named {
+                first_ns: at(from),
+                last_ns: at(to),
+                station: named("Queens Plaza", "E"),
+            };
+            trips
+                .held_trip(stops, &[], &[queens_plaza], at(400))
+                .map(|(r, _)| r)
+        };
+        assert_eq!(shown(&stops, 290, 320).as_deref(), Some("N"));
+        // Not before the train is there, nor long after it left, nor with a single stop.
+        assert_eq!(shown(&stops, 90, 110), None);
+        assert_eq!(shown(&stops, 290, 900), None);
+        assert_eq!(shown(&stops[..1], 290, 320), None);
     }
 
     #[test]
