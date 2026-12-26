@@ -1837,10 +1837,17 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
       "going maybe 10 mph but it says 53 mph" (Sun Nov 15, 2:08 pm, at 2:17:51 pm, on the 1 through 79 St downtown on the express track).
       The first two follow a long wait (a few minutes) in the station: check what the estimator holds across the wait
       (the bias, the hold) and why the start reads the bound.
+      Done (2026-12-26, `273968a`, `19c1a35`), not on the phone: the IMU's speed ran off over the wait; now the rider was on foot.
+      Replayed live with GNSS hidden: 18 to 24 mph on the E, 20 to 32 mph on the way to DeKalb Av (smoothed 17 to 31),
+      and 4 to 11 mph on the 1 (smoothed 0 to 4).
     - Too slow against the train's own speedometer: "16-20 mph per gnss but train speedometer says 24-25 mph very consistent"
       (Fri Nov 27, 8:59 pm, at 9:09:27 pm, on the B). Check the fixes' speeds and the fused speed there.
     - Labels of true speed on the same B ride: "at 49 mph between stations, very steady" (at 9:02:22 pm)
       and "entered station at 40 mph" (at 9:02:38 pm); compare with the app's speed.
+      Compared (2026-12-26, replayed, GNSS hidden): smoothed 41 to 44 mph where the rider read 49, and 19 to 22 where they read 24 to 25,
+      so the speedometer reads about 14% more both times. The leg to W 4 St comes out at its track's length, and GNSS read 16 to 20,
+      so likely it's the speedometer that's high, not the app that's low. Check on another train.
+      The live speed there still drifts: 52 to 30 mph over 50 s of steady running.
 53. Stopped while moving, and the GNSS ignored, from notes on the rides pulled 2026-12-10:
     "says stopped while gnss shows non trivial movement (eg 13 mph on subway)" (Mon Nov 23, 2:47 pm, at 3:15:51 pm);
     "stop detection while elevated should also use gnss" (Mon Nov 16, 1:53 pm, at 2:34:30 pm, on the J).
@@ -1967,6 +1974,14 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
     - Waiting for a train, the speed drifted to the 55 mph cap, and the next train left at that (item 52). Done (`273968a`):
       once the rider has left, the filter is told they were on foot. Live median 2.43 to 2.26 mph, 90th percentile 16.95 to 16.11.
       Left: Thu Oct 29, 11:37 am still leaves 96 St at 37 to 55 mph: walking shook gravity off, and the stop there was dropped.
+    - The speed at the subway's limit, 55 mph, made the filter sure of it, so it left out the next stop. Done (`bf87273`): held to it loosely.
+      Live 90th percentile 16.1 to 12.2 mph; one tapped stop fewer found (474 of 518).
+    - The live speed late in a leg, off by 20 mph and more. Done (`ece41ab`): how the train shakes, the magnetic field's changes,
+      and the air pressure's give a speed to about 10 mph that doesn't drift, taken as a weak measurement each second.
+      Live 90th percentile 12.2 to 10.4 mph, live legs within 0.9 to 1.1 of the track 43% to 47%;
+      at 53 mph or more for 0:48 h, from 1:50 h; doors closed over 40 mph 18 to 6 of 524. With GNSS, stops as good or better (475 of 518).
+      Walking no longer reads as a train's shaking, and corrects a drifted filter (`75abfd0`).
+    - Cost: replays take as long as 0.1.29's on two rides, 10% longer on the longest (Tue Oct 27, 10:04 pm), measured before `ece41ab`.
     - The filter is about 4 times too sure of its speed, so its sigmas aren't to be trusted yet.
     Tools, all scratch in `data/work/i64/`: `both.sh` (scores), `tapscore.py`, `ev2.py`, `stillfit3.py`, `cost.sh`, `gap.sh`.
 
