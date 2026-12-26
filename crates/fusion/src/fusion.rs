@@ -335,6 +335,18 @@ const STILL_RODE_SURELY_MPS: f64 = 3.5;
 /// How long (s) the smoothed speed shows the train standing where no stop was found, for one
 /// (see [`Fusion::stood_between`]): 13 s before Times Sq (Thu Oct 29, 11:37 am) had no stop, and 17 s or more did.
 const STOOD_BETWEEN_S: f64 = 15.0;
+/// A rider can't leave a moving train: walking off one that rode on for `LEFT_RODE_S` (s) or more since its last stop
+/// means it stopped again just before (see [`Fusion::stop_left_at`]).
+/// It stood about `LEFT_AFTER_S` before the first steps, by the rider's taps, or `LEFT_SLOWING_S` after it last ran.
+/// Judged `LEFT_JUDGED_S` after those steps: by then a stop felt or heard there has been found,
+/// and a walk along a train still running shows as one, by its speed from `LEFT_STILL_RUNNING_S` after them:
+/// over [`STILL_RODE_MPS`], as a rider hurrying off reads as 4 m/s (96 St, Fri Oct 23, 5:51 pm), by `LEFT_RUNNING_SIGMAS`.
+const LEFT_RODE_S: f64 = 10.0;
+const LEFT_AFTER_S: f64 = 8.0;
+const LEFT_SLOWING_S: f64 = 6.0;
+const LEFT_JUDGED_S: f64 = 45.0;
+const LEFT_STILL_RUNNING_S: f64 = 5.0;
+const LEFT_RUNNING_SIGMAS: f64 = 3.0;
 
 /// The strapdown filter (see [`crate::strapdown`]): GNSS speeds' least sigma (m/s; they lag the train by up to
 /// a second), walking's speed and spread, how near (s) a GNSS measurement must be for the speed to be GNSS's,
@@ -860,6 +872,8 @@ pub struct Fusion {
     pulled_away: Vec<i64>,
     /// How many of `train_stops` were judged (see [`Self::stops_ridden_through`]).
     stops_judged: usize,
+    /// When the rider last walked off a train, once judged (see [`Self::stop_left_at`]).
+    left_judged_ns: i64,
     /// When the rider first walked, if before any train was felt leaving (see [`Self::between_trains`]).
     walked_in_ns: Option<i64>,
     /// Since when the rider has been waiting for a train (see [`Self::waited`]).
@@ -1038,6 +1052,7 @@ impl Fusion {
             next_strapped_ns: Default::default(),
             pulled_away: Vec::new(),
             stops_judged: 0,
+            left_judged_ns: i64::MIN,
             walked_in_ns: None,
             waiting_ns: None,
             waited_ns: None,
@@ -2696,6 +2711,8 @@ impl Fusion {
         while let Some(((t, _, _), input)) = self.pending.pop_first() {
             self.settle(t, input);
         }
+        // A ride often ends just after getting off.
+        self.stop_left_at(i64::MAX);
         if self.window_ns.is_some() {
             self.next_strapped_ns.set(0);
             self.smooth_again();
@@ -2849,6 +2866,7 @@ impl Fusion {
             self.stops_by_doors(t_ns);
             self.stops_by_stillness(t_ns);
             self.stops_ridden_through(t_ns);
+            self.stop_left_at(t_ns);
             self.confirm_by_walking_off(t_ns);
             if gait.is_some() {
                 self.strapdown.on_steps(t_ns - (WALK_WINDOW_S * 1e9) as i64);
@@ -3129,6 +3147,64 @@ impl Fusion {
             self.stop_ridden_through(k, &speeds);
             self.name_by_distance(k, &speeds);
         }
+    }
+
+    /// Adds the stop the rider walked off at, if none was found and the train had ridden on from the one before,
+    /// which that walk was taken for leaving (Gun Hill Rd, Tue Oct 27, 10:04 pm, at 10:36 pm).
+    fn stop_left_at(&mut self, t_ns: i64) {
+        let s_ns = |s: f64| (s * 1e9) as i64;
+        let Some((before, left)) = self
+            .records()
+            .last_left()
+            .and_then(|r| Some((r.stopped_ns, r.alighted_ns?)))
+        else {
+            return;
+        };
+        if left <= self.left_judged_ns || t_ns < left + s_ns(LEFT_JUDGED_S) {
+            return;
+        }
+        self.left_judged_ns = left;
+        let latest = left - s_ns(LEFT_AFTER_S);
+        if latest - before < s_ns(LEFT_RODE_S) || !self.in_subway_at(latest) {
+            return;
+        }
+        let speeds = self
+            .strapdown
+            .smoothed_lately(&self.stands(before - s_ns(RECORD_MAX_DWELL_S)));
+        let at = |t: i64| speeds.partition_point(|v| v.t_ns < t);
+        let runs =
+            |v: &Velocity, mps: f64| v.speed_mps > mps.max(LEFT_RUNNING_SIGMAS * v.sigma_mps);
+        let after = at(left + s_ns(LEFT_STILL_RUNNING_S))..at(left + s_ns(LEFT_JUDGED_S));
+        if speeds[after].iter().any(|v| runs(v, STILL_RODE_MPS)) {
+            return;
+        }
+        let mut rode_ns = 0;
+        let mut ran = before;
+        for v in speeds[at(before)..at(latest)].windows(2) {
+            if runs(&v[0], STILL_RODE_SURELY_MPS) {
+                rode_ns += v[1].t_ns - v[0].t_ns;
+                ran = v[1].t_ns;
+            }
+        }
+        if rode_ns < s_ns(LEFT_RODE_S) {
+            return;
+        }
+        let stopped = (ran + s_ns(LEFT_SLOWING_S)).min(latest);
+        let station = self
+            .station_at(left)
+            .map(|s| stations::on_lines(s, &self.riding_lines(stopped)));
+        self.train_stops.push((
+            train_stops::Stop {
+                t_ns: stopped,
+                score: MISSED_STOP_SCORE,
+                braking_since_ns: stopped,
+                turn_rad_s: 0.0,
+                turn_held_rad_s: 0.0,
+                moving: false,
+            },
+            station,
+            true,
+        ));
     }
 
     /// Adds the stops between the one numbered `k` and the one before it that nothing else told of:
@@ -6103,40 +6179,74 @@ mod tests {
         assert_eq!(records(&[], &windows(0, 300, 104..144)), 1);
     }
 
+    /// The phone on a train that stands for 20 s, rides (if `moved`), stops at 61 s, and stands until 126 s.
+    fn ridden(moved: bool) -> Fusion {
+        let mut f = Fusion::whole_ride();
+        f.context.in_subway = true;
+        f.subway_changes.push((0, true));
+        let shake = |i: i64, by: f64| by * ((i * 7919 % 1000) as f64 / 500.0 - 1.0);
+        // Standing for 20 s, 1 m/s^2 for 12 s, coasting, braking to a stop at 60 s, and standing on.
+        for i in 0..125 * 100 {
+            let t = i as f64 / 100.0;
+            let (a, by) = match t {
+                t if !(20.0..60.0).contains(&t) => (0.0, 0.003),
+                t if t < 32.0 => (1.0, 1.0),
+                t if t < 48.0 => (0.0, 1.0),
+                _ => (-1.0, 1.0),
+            };
+            let a = if moved { a } else { 0.0 };
+            f.strapdown.on_gyro([shake(i, by) * 0.02, 0.0, 0.0]);
+            let ns = S + i * S / 100;
+            f.strapdown.on_accel(
+                ns,
+                [a + shake(i, by), shake(i + 3, by), 9.8 + shake(i + 5, by)],
+            );
+            if i % 100 == 0 {
+                let speed_mps = f.strapdown.speed().map_or(0.0, |v| v.speed_mps);
+                f.forward.push_back((
+                    ns,
+                    Estimate {
+                        speed_mps,
+                        ..f.estimator.estimate(ns)
+                    },
+                ));
+            }
+        }
+        f
+    }
+
+    /// Gun Hill Rd on `20261027-220431`: got off right away, at a stop neither felt nor heard.
+    #[test]
+    fn walking_off_a_train_that_rode_on_since_its_last_stop_is_another_stop() {
+        let run = |stops: &[i64], moved: bool, judged: i64| {
+            let mut f = ridden(moved);
+            f.train_stops
+                .extend(stops.iter().map(|&t| (stop_at(t), None, true)));
+            f.step_windows = windows(0, 126, 70..126);
+            f.settled_ns = Some(126 * S);
+            f.stop_left_at(judged);
+            f.stop_records()
+                .iter()
+                .map(|r| (r.stopped_ns / S, r.rider_left()))
+                .collect::<Vec<_>>()
+        };
+        let found = run(&[10], true, 126 * S);
+        assert!(
+            matches!(found[..], [(10, false), (59..=64, true)]),
+            "{found:?}"
+        );
+        // Too soon to tell, unless the ride ends there.
+        assert_eq!(run(&[10], true, 90 * S), [(10, true)]);
+        assert_eq!(run(&[10], true, i64::MAX).len(), 2);
+        // Found already, or the train never moved.
+        assert_eq!(run(&[10, 61], true, 126 * S), [(10, false), (61, true)]);
+        assert_eq!(run(&[10], false, 126 * S), [(10, true)]);
+    }
+
     #[test]
     fn a_stop_is_found_from_the_phone_standing_still() {
         let run = |moved: bool, walked: bool, lurch: Option<i64>| {
-            let mut f = Fusion::whole_ride();
-            f.context.in_subway = true;
-            f.subway_changes.push((0, true));
-            let shake = |i: i64, by: f64| by * ((i * 7919 % 1000) as f64 / 500.0 - 1.0);
-            // Standing for 20 s, 1 m/s^2 for 12 s, coasting, braking to a stop at 60 s, and standing on.
-            for i in 0..125 * 100 {
-                let t = i as f64 / 100.0;
-                let (a, by) = match t {
-                    t if !(20.0..60.0).contains(&t) => (0.0, 0.003),
-                    t if t < 32.0 => (1.0, 1.0),
-                    t if t < 48.0 => (0.0, 1.0),
-                    _ => (-1.0, 1.0),
-                };
-                let a = if moved { a } else { 0.0 };
-                f.strapdown.on_gyro([shake(i, by) * 0.02, 0.0, 0.0]);
-                let ns = S + i * S / 100;
-                f.strapdown.on_accel(
-                    ns,
-                    [a + shake(i, by), shake(i + 3, by), 9.8 + shake(i + 5, by)],
-                );
-                if i % 100 == 0 {
-                    let speed_mps = f.strapdown.speed().map_or(0.0, |v| v.speed_mps);
-                    f.forward.push_back((
-                        ns,
-                        Estimate {
-                            speed_mps,
-                            ..f.estimator.estimate(ns)
-                        },
-                    ));
-                }
-            }
+            let mut f = ridden(moved);
             f.train_stops
                 .extend(lurch.map(|t| (stop_at(t), None, true)));
             f.step_windows = windows(0, 130, if walked { 40..60 } else { 0..0 });
