@@ -920,6 +920,33 @@ impl Strapdown {
         self.smooth(&stands)
     }
 
+    /// [`Self::smoothed`] over only the last steps, from the earliest state kept for the live speed:
+    /// the same few minutes however long the ride, and however much of it is kept.
+    pub fn smoothed_lately(&self, stands: &[(i64, i64)]) -> Vec<Velocity> {
+        let Some((from, state)) = self.kept_before(0) else {
+            return Vec::new();
+        };
+        let Some(first) = self.steps.get(from) else {
+            return Vec::new();
+        };
+        let since = self.speeds.partition_point(|s| s.t_ns < first.t_ns);
+        let stands: Vec<_> = stands
+            .iter()
+            .copied()
+            .filter(|s| s.1 >= first.t_ns)
+            .collect();
+        Strapdown {
+            tuning: self.tuning,
+            steps: self.steps.range(from..).copied().collect(),
+            let_go: self.let_go + from,
+            first: Some(state),
+            speeds: self.speeds.range(since..).copied().collect(),
+            max_mps: self.max_mps,
+            ..Strapdown::default()
+        }
+        .smoothed(&stands)
+    }
+
     fn start(&self, at: usize) -> State {
         if at == 0
             && let Some(s) = &self.first

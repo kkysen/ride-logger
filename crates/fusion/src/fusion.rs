@@ -293,6 +293,17 @@ const STOP_STANDING_S: f64 = 4.0;
 /// [`LURCH_STILL_LEAST`] (see [`crate::strapdown`]'s `still`), the phone shook on as on a moving train.
 const LURCH_STILL_S: (f64, f64) = (6.0, 15.0);
 const LURCH_STILL_LEAST: f64 = -1.0;
+/// A lurch the train rode on through, at over `RODE_ON_MPS` from 1 s to `RODE_ON_S` after by the filter smoothed
+/// with what came later, was braking that eased on the way into the station: the stop is where it stood next,
+/// within `EARLY_LURCH_S`. Of 420 legs between stations, 37 ended over 5 s before the train stood, up to 50 s.
+const RODE_ON_MPS: f64 = 3.0;
+const RODE_ON_S: f64 = 6.0;
+const EARLY_LURCH_S: f64 = 60.0;
+/// How long after a lurch that's judged: past the longest one, and long enough for the stand to show.
+const JUDGED_AFTER_S: f64 = 75.0;
+/// The filter's speed (m/s) in a stand, and a stop this close (s) to one is of it.
+const STOOD_MPS: f64 = 0.5;
+const STOOD_NEAR_S: f64 = 10.0;
 /// A stop found from the phone standing still: clear of any found stop by this much (s) before it,
 /// decided once a lurch then would have been, and with no steps this long (s) before it (a rider on a platform).
 const STILL_CLEAR_S: f64 = 25.0;
@@ -792,6 +803,8 @@ pub struct Fusion {
     strapped: std::cell::RefCell<Vec<Velocity>>,
     strapped_stale: bool,
     next_strapped_ns: std::cell::Cell<i64>,
+    /// How many of `train_stops` were judged (see [`Self::stops_ridden_through`]).
+    stops_judged: usize,
     navigator: Navigator,
     last_own_solution_ns: Option<i64>,
     context: Context,
@@ -954,6 +967,7 @@ impl Fusion {
             strapped: Default::default(),
             strapped_stale: false,
             next_strapped_ns: Default::default(),
+            stops_judged: 0,
             navigator: Navigator::default(),
             last_own_solution_ns: None,
             context: Context::default(),
@@ -2554,6 +2568,7 @@ impl Fusion {
             }
             self.stops_by_doors(t_ns);
             self.stops_by_stillness(t_ns);
+            self.stops_ridden_through(t_ns);
             self.confirm_by_walking_off(t_ns);
             if walking {
                 let running = gait == Some(Gait::Running);
@@ -2805,6 +2820,73 @@ impl Fusion {
                 Some(station),
                 true,
             ));
+        }
+    }
+
+    /// Moves the stops found while the train rode on to where it stood next (see [`RODE_ON_MPS`]),
+    /// unless its doors closed before then, or that stop was found too: then this one wasn't one.
+    fn stops_ridden_through(&mut self, t_ns: i64) {
+        let s_ns = |s: f64| (s * 1e9) as i64;
+        while let Some(&(stop, named, in_subway)) = self.train_stops.get(self.stops_judged) {
+            if t_ns < stop.t_ns + s_ns(JUDGED_AFTER_S) {
+                return;
+            }
+            let k = self.stops_judged;
+            self.stops_judged += 1;
+            if !in_subway {
+                continue;
+            }
+            let speeds = self
+                .strapdown
+                .smoothed_lately(&self.stands(stop.t_ns - s_ns(RECORD_MAX_DWELL_S)));
+            let after = |s: f64| speeds.partition_point(|v| v.t_ns < stop.t_ns + s_ns(s));
+            let rode = &speeds[after(1.0)..after(RODE_ON_S)];
+            if rode.is_empty()
+                || rode
+                    .iter()
+                    .any(|v| v.speed_mps < RODE_ON_MPS.max(4.0 * v.sigma_mps))
+            {
+                continue;
+            }
+            let stood = speeds[after(RODE_ON_S)..after(EARLY_LURCH_S)]
+                .iter()
+                .find(|v| v.speed_mps < STOOD_MPS)
+                .map(|v| v.t_ns);
+            let Some(stood) = stood else {
+                self.train_stops[k].0.moving = true;
+                continue;
+            };
+            let near = recent(
+                &self.train_stops,
+                |x| x.0.t_ns,
+                stop.t_ns,
+                s_ns(RECORDS_SETTLE_S),
+            );
+            if near
+                .iter()
+                .any(|(s, ..)| s.t_ns > stop.t_ns && s.t_ns < stood + s_ns(STOOD_NEAR_S))
+            {
+                self.train_stops[k].0.moving = true;
+                continue;
+            }
+            let closed = &self.door_cycles[self
+                .door_cycles
+                .partition_point(|c| c.close_ns <= stop.t_ns)..];
+            if closed.first().is_some_and(|c| c.close_ns <= stood) {
+                continue;
+            }
+            let station = self
+                .station_at(self.standing_at(stood))
+                .map(|s| stations::on_lines(s, &self.riding_lines(stood)));
+            self.train_stops[k] = (
+                train_stops::Stop {
+                    t_ns: stood,
+                    moving: false,
+                    ..stop
+                },
+                station.or(named),
+                in_subway,
+            );
         }
     }
 
@@ -5495,6 +5577,7 @@ mod tests {
                 .extend(lurch.map(|t| (stop_at(t), None, true)));
             f.step_windows = windows(0, 130, if walked { 40..60 } else { 0..0 });
             f.stops_by_stillness(125 * S);
+            f.stops_ridden_through(125 * S);
             f.train_stops
                 .iter()
                 .map(|(s, ..)| s.t_ns / S)
@@ -5507,6 +5590,12 @@ mod tests {
         );
         // The lurch found it, the rider was walking on a platform, or the train never moved.
         assert_eq!(run(true, false, Some(60)), [60]);
+        // A lurch on the way in, ridden on through: the stop is where it stood.
+        let found = run(true, false, Some(45));
+        assert!(
+            found.len() == 1 && (59..=63).contains(&found[0]),
+            "{found:?}"
+        );
         assert_eq!(run(true, true, None), [0; 0]);
         assert_eq!(run(false, false, None), [0; 0]);
     }
