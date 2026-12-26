@@ -1161,7 +1161,8 @@ impl Strapdown {
         }
         for m in self.speeds.range(speeds) {
             let v = norm3([s.x[0], s.x[1], s.x[2]]);
-            if !m.sure && differs(s, m.mps, m.sigma) > 9.0 {
+            // The filter is too sure of itself: drifted to 30 mph, it kept turning down the rider's own steps.
+            if !m.sure && differs(s, m.mps, m.sigma) > CHECKED * g.doubt * g.doubt {
                 continue;
             }
             if v >= STILL_MPS || m.moving() {
@@ -1817,6 +1818,27 @@ mod tests {
         assert!((at(left + 25_000_000_000) - 15.0).abs() < 0.3);
         assert!(at(stopped + 5_000_000_000) < 0.1);
         assert!(at(left - 5_000_000_000) < 0.1);
+    }
+
+    #[test]
+    fn steps_correct_a_speed_drifted_for_minutes() {
+        let mut t = Train::new();
+        t.run(20, 0.0, 0.0);
+        t.run(15, 1.0, 0.1);
+        t.run(5, 0.0, 0.1);
+        for _ in 0..3 {
+            t.run(1, 0.0, 0.1);
+            let now = t.t_ns();
+            t.f.on_likely_speed(now, 1.4, 0.8);
+        }
+        assert!(t.mph() > 30.0, "{}: the filter still knows", t.mph());
+        t.run(180, 0.0, 0.1);
+        for _ in 0..3 {
+            t.run(1, 0.0, 0.1);
+            let now = t.t_ns();
+            t.f.on_likely_speed(now, 1.4, 0.8);
+        }
+        assert!(t.mph() < 6.0, "{}: it no longer does", t.mph());
     }
 
     #[test]
