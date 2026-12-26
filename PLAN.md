@@ -1158,6 +1158,9 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
     A station named within 400 m of a stop while the train is there no longer does.
     Over all 75 rides (`data/work/i64/statuses.sh`), the route shown stops at every station of the train for 58.9% of the time riding
     (57.3% before), none is shown for 32.1%, and one that doesn't for 9.0%, some of it real (the A running local).
+    The 6 shown for 11:30 on a 5, done (2026-12-26), not on the phone (Tue Oct 27, 10:04 pm): matched at 125 St alone,
+    then kept through five stops with no cell. After two such stops, a route from a single named stop isn't shown.
+    Over all 75 rides, 8.3% of the time riding with a route that doesn't stop at every station of the train (9.0% before).
 22. Missed transfers and switches: 3 to 1 (Thu Oct 29, 4:29 pm); "switched to Q" (Tue Nov 3, 6:01 pm; Sat Nov 7, 5:59 pm).
     Looked into (2026-11-08, `skip_still`), nothing fixed: all three are changes across the platform
     with almost no steps (7 s, 17 s; at 96 St the rider stood 1:42), so no walk off is found

@@ -726,6 +726,9 @@ pub struct Dwell {
 const ROUTE_STOPS_S: f64 = 1_800.0;
 const ROUTE_STOPS: usize = 4;
 const ROUTE_STOP_S: f64 = 900.0;
+/// This many stops with no station after the only named one, and the route it gave isn't shown: the 6, matched at
+/// 125 St, was shown for 11:30 on a 5, through five stops with no cell (Tue Oct 27, 10:04 pm).
+const ROUTE_UNNAMED: usize = 2;
 
 /// Forward estimates are kept at every fix and at least this often, so smoothing covers gaps without fixes.
 const SAMPLE_EVERY_NS: i64 = 1_000_000_000;
@@ -1278,6 +1281,19 @@ impl Fusion {
             .collect();
         // One per dwell before taking the last few (see [`trips::distinct`]).
         let mut stops = trips::distinct(&stops);
+        // One stop alone doesn't tell the lines that share it apart for long.
+        if let [only] = stops[..] {
+            let unnamed = self
+                .train_stops
+                .iter()
+                .rev()
+                .take_while(|(stop, ..)| stop.t_ns > only.stopped_ns)
+                .filter(|(stop, station, _)| station.is_none() && stop.t_ns <= t)
+                .count();
+            if unnamed >= ROUTE_UNNAMED {
+                return None;
+            }
+        }
         // Each cut drops at least the stop the rider was left behind at.
         loop {
             let recent = &stops[stops.len().saturating_sub(ROUTE_STOPS)..];
