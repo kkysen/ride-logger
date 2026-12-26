@@ -2013,7 +2013,9 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
       Long legs the speed sags over are now held to the track by its sigmas (`c563a15`): 90th percentile 3.53 to 3.09 mph.
     - Waiting for a train, the speed drifted to the 55 mph cap, and the next train left at that (item 52). Done (`273968a`):
       once the rider has left, the filter is told they were on foot. Live median 2.43 to 2.26 mph, 90th percentile 16.95 to 16.11.
-      Left: Thu Oct 29, 11:37 am still leaves 96 St at 37 to 55 mph: walking shook gravity off, and the stop there was dropped.
+      Thu Oct 29, 11:37 am, which left 96 St at 37 to 55 mph (2026-12-26): the walk off was found only once the next train left,
+      so the filter was never told of the wait. Now it is, and the replayed speed on the platform is 11 mph over 1:31, from 24.
+      Left there: the stop is found 34 s late, so up to 55 mph shows for its first 45 s.
     - The speed at the subway's limit, 55 mph, made the filter sure of it, so it left out the next stop. Done (`bf87273`): held to it loosely.
       Live 90th percentile 16.1 to 12.2 mph; one tapped stop fewer found (474 of 518).
     - The live speed late in a leg, off by 20 mph and more. Done (`ece41ab`): how the train shakes, the magnetic field's changes,
