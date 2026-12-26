@@ -38,6 +38,10 @@ const ON_TRACK_MPS: f64 = 5.0;
 /// A good fix while moving this far (m) from open track isn't a train on it, whose fixes can be this far off.
 const OFF_TRACK_M: f64 = 60.0;
 const ON_TRACK_HOLD_NS: i64 = 30_000_000_000;
+/// Or this long while the good fixes since stay within [`OFF_TRACK_M`] of it: a train standing in a station.
+/// It was out of the subway at each station of the 5 from 10:26 to 10:45 pm, so its stops weren't counted
+/// (Tue Oct 27, 10:04 pm).
+const BY_TRACK_HOLD_NS: i64 = 120_000_000_000;
 /// Open track points (1e-5 degrees) by grid cell (1e-3 degrees), for nearest-point lookups.
 type TrackGrid = std::collections::HashMap<(i32, i32), Vec<(i32, i32)>>;
 
@@ -104,6 +108,8 @@ pub struct SubwayDetector {
     /// The latest good fix while moving, and the latest on open track (see [`ON_TRACK_M`]).
     last_moving_fix_ns: Option<i64>,
     last_on_track_ns: Option<i64>,
+    /// Whether every good fix since that one was within [`OFF_TRACK_M`] of open track.
+    by_track: bool,
     /// Whether the latest good fix while moving was well off open track: on a street, or a road.
     on_street: bool,
     /// The current magnetometer window: its start, and the count, sum, and sum of squares of |B| (uT).
@@ -134,15 +140,18 @@ impl SubwayDetector {
     ) {
         if accuracy_m.is_some_and(|a| a < GOOD_FIX_ACCURACY_M) {
             self.last_good_fix_ns = Some(t_ns);
+            let off_track = open_track_m(lat, lon).is_none_or(|d| d > OFF_TRACK_M);
             if speed_mps.is_some_and(|v| v >= MOVING_MPS) {
                 self.last_moving_fix_ns = Some(t_ns);
-                self.on_street = open_track_m(lat, lon).is_none_or(|d| d > OFF_TRACK_M);
+                self.on_street = off_track;
             }
+            self.by_track &= !off_track;
             if speed_mps.is_some_and(|v| v >= ON_TRACK_MPS)
                 && accuracy_m.is_some_and(|a| a <= ON_TRACK_M)
                 && open_track_m(lat, lon).is_some_and(|d| d <= ON_TRACK_M)
             {
                 self.last_on_track_ns = Some(t_ns);
+                self.by_track = true;
             }
         }
     }
@@ -181,6 +190,7 @@ impl SubwayDetector {
             // (Tue Nov 3, 1:47 pm). Going down into the station ends the good fixes.
             && !(self.on_street && recent(self.last_good_fix_ns, STREET_HOLD_NS));
         wifi || recent(self.last_on_track_ns, ON_TRACK_HOLD_NS)
+            || (self.by_track && recent(self.last_on_track_ns, BY_TRACK_HOLD_NS))
             || (!recent(self.last_good_fix_ns, FIX_HOLD_NS)
                 && self.last_scan_networks.is_some_and(|n| n < FEW_NETWORKS)
                 && recent(self.last_mag_burst_ns, MAG_HOLD_NS))
@@ -294,6 +304,10 @@ mod tests {
         let mut d = SubwayDetector::default();
         d.on_fix(0, 40.74685, -73.89135, Some(5.0), Some(12.0));
         assert!(d.in_subway(S));
-        assert!(!d.in_subway(40 * S));
+        // Standing in the station; then walking off down the street.
+        d.on_fix(40 * S, 40.74685, -73.89135, Some(5.0), Some(0.0));
+        assert!(d.in_subway(60 * S));
+        d.on_fix(70 * S, 40.7455, -73.8913, Some(5.0), Some(1.2));
+        assert!(!d.in_subway(71 * S));
     }
 }

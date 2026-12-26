@@ -1503,6 +1503,9 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
 31. Stops on the 5 above ground not counted, or at least no dwell time shown and not 0 mph
     (Tue Oct 27, 10:04 pm, at 10:29 and 10:32 pm).
     Another: "stop detection while elevated should also use gnss" (Mon Nov 16, 1:53 pm, at 2:34:30 pm); see item 53.
+    Done in part (2026-12-26), not on the phone: the subway flag dropped 30 s after the train last moved on elevated track.
+    Now it's held 2 min while the fixes stay within 60 m of it. The route is right for 60.5% of the time riding (59.2% before).
+    Left: the stop at 10:29 pm is still not listed, though the replayed speed is 0 there for 37 s.
 32. Transfer held wrongly: "false resumption of transfer" once the train moved south from Woodlawn
     (Tue Oct 27, 10:04 pm, at 11:15 pm); the D from 161 St to 155 St marked transfer the whole way,
     then 55 mph as soon as it moved (11:36 pm; the jump is item 18's).
