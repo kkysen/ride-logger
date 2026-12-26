@@ -2009,8 +2009,9 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
       Recorded at over 8 mph: 59 to 25; tapped stops within 2 s 421 of 518 (from 406), within 10 s 462 (from 447).
       Left: about a dozen still over 10 s early, some with a closing heard at speed.
       Listed twice, a few seconds apart, 49 times over 75 rides: a stop guessed or moved before its lurch was decided on. Fixed: 1 left.
-      Standing still after a leg the live speed missed or that was crawled, done (2026-12-26): tapped stops with none listed 42 to 36 of 518.
-      Of those left, 20 have the replayed speed at 0 there: mostly no stillness found, or steps just before (`data/work/i64/missctx.py`, `whymiss.py`).
+      Standing still after a leg the live speed missed or that was crawled, done (2026-12-26): tapped stops with none listed 42 to 36 of 518,
+      and to 33 with those where the smoothed speed stood 15 s or more between two others.
+      Of those left, 18 have the replayed speed at 0 there: mostly no stillness found, or steps just before (`data/work/i64/missctx.py`, `whymiss.py`).
     - Legs far off their track's length: 61 of 420 to 30 of 445. With GNSS above ground, most such legs have a wrong stop or station, not speed.
       Long legs the speed sags over are now held to the track by its sigmas (`c563a15`): 90th percentile 3.53 to 3.09 mph.
     - Waiting for a train, the speed drifted to the 55 mph cap, and the next train left at that (item 52). Done (`273968a`):

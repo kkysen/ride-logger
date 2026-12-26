@@ -325,6 +325,9 @@ const STILL_UNWALKED_S: f64 = 30.0;
 const STILL_RODE_MPS: f64 = 6.0;
 /// Or by the smoothed speed, when sure of it: a train crawls between some stops.
 const STILL_RODE_SURELY_MPS: f64 = 3.5;
+/// How long (s) the smoothed speed shows the train standing where no stop was found, for one
+/// (see [`Fusion::stood_between`]): 13 s before Times Sq (Thu Oct 29, 11:37 am) had no stop, and 17 s or more did.
+const STOOD_BETWEEN_S: f64 = 15.0;
 
 /// The strapdown filter (see [`crate::strapdown`]): GNSS speeds' least sigma (m/s; they lag the train by up to
 /// a second), walking's speed and spread, how near (s) a GNSS measurement must be for the speed to be GNSS's,
@@ -3088,9 +3091,67 @@ impl Fusion {
             let speeds = self
                 .strapdown
                 .smoothed_lately(&self.stands(stop.t_ns - s_ns(RECORD_MAX_DWELL_S)));
+            self.stood_between(k, &speeds);
             self.pulled_away(k, &speeds);
             self.stop_ridden_through(k, &speeds);
             self.name_by_distance(k, &speeds);
+        }
+    }
+
+    /// Adds the stops between the one numbered `k` and the one before it that nothing else told of:
+    /// where the train rode, stood [`STOOD_BETWEEN_S`] or more by `speeds`, and rode on, the rider not walking.
+    fn stood_between(&mut self, k: usize, speeds: &[Velocity]) {
+        let s_ns = |s: f64| (s * 1e9) as i64;
+        let to = self.train_stops[k].0.t_ns;
+        let lag = s_ns(RECORDS_SETTLE_S);
+        let since = to - s_ns(RECORD_MAX_DWELL_S);
+        let mut clear = recent(&self.train_stops, |x| x.0.t_ns, since, lag)
+            .iter()
+            .map(|(s, ..)| s.t_ns)
+            .filter(|&t| t < to)
+            .max()
+            .unwrap_or(since);
+        let sure =
+            |v: &Velocity| v.speed_mps > STILL_RODE_SURELY_MPS.max(SURELY_SIGMAS * v.sigma_mps);
+        let between =
+            speeds.partition_point(|v| v.t_ns <= clear)..speeds.partition_point(|v| v.t_ns < to);
+        let mut rode = false;
+        let mut stood: Option<(i64, i64)> = None;
+        let mut found = Vec::new();
+        for v in &speeds[between] {
+            if v.speed_mps < STOOD_MPS && rode {
+                stood = Some((stood.map_or(v.t_ns, |s| s.0), v.t_ns));
+            } else if sure(v) {
+                if let Some((from, until)) = stood.take()
+                    && until - from >= s_ns(STOOD_BETWEEN_S)
+                    && from - clear >= s_ns(STILL_CLEAR_S)
+                    && to - until >= s_ns(STILL_CLEAR_S)
+                {
+                    found.push(from);
+                    clear = until;
+                }
+                rode = true;
+            }
+        }
+        for from in found {
+            if !self.in_subway_at(from) || self.walked(from - s_ns(STILL_UNWALKED_S), from) {
+                continue;
+            }
+            let station = self
+                .station_at(self.standing_at(from))
+                .map(|s| stations::on_lines(s, &self.riding_lines(from)));
+            self.train_stops.push((
+                train_stops::Stop {
+                    t_ns: from,
+                    score: MISSED_STOP_SCORE,
+                    braking_since_ns: from,
+                    turn_rad_s: 0.0,
+                    turn_held_rad_s: 0.0,
+                    moving: false,
+                },
+                station,
+                true,
+            ));
         }
     }
 
