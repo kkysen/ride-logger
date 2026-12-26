@@ -154,6 +154,8 @@ const LIKELY_DECIDED_BY_S: f64 = train_stops::SEP_S + 12.0;
 /// A false closing heard while pulling in (`20261020-184134`, 7:00 pm) came 5 s before a real stop.
 const FADE_AFTER_CLOSE_S: (f64, f64) = (-0.5, 8.0);
 const FADE_MIN_S: f64 = 7.0;
+/// But not if the smoothed speed shows the train standing from and until this long (s) after it.
+const FADE_STOOD_S: (f64, f64) = (10.0, 25.0);
 /// A likely stop whose lurch comes within this (s) after a departure found live is the departure's pull ending
 /// (motoring cut off, then cruising), not a stop: it doesn't hold the live speed at 0. Over the 37 sessions with
 /// legs, 16 of the 31 legs held under half their length by a likely stop were held by a lurch 6 to 20 s after
@@ -3187,6 +3189,14 @@ impl Fusion {
         let (stop, named, in_subway) = self.train_stops[k];
         let after = |s: f64| speeds.partition_point(|v| v.t_ns < stop.t_ns + s_ns(s));
         let rode = &speeds[after(1.0)..after(RODE_ON_S)];
+        let stand = &speeds[after(FADE_STOOD_S.0)..after(FADE_STOOD_S.1)];
+        if departure_fade(&stop, &self.door_cycles)
+            && !stand.is_empty()
+            && stand.iter().all(|v| v.speed_mps < STOOD_MPS)
+        {
+            // Nor is it a pull fading if the train then stood.
+            self.train_stops[k].0.braking_since_ns = stop.t_ns;
+        }
         if rode.is_empty()
             || rode
                 .iter()
@@ -3227,6 +3237,9 @@ impl Fusion {
         self.train_stops[k] = (
             train_stops::Stop {
                 t_ns: stood,
+                // Not the pull that lurch was: the stop was dropped for it (see [`departure_fade`]),
+                // as at Simpson St (Tue Oct 27, 10:04 pm, at 10:29 pm).
+                braking_since_ns: stood,
                 moving: false,
                 ..stop
             },

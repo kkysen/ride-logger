@@ -1505,7 +1505,7 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
     Another: "stop detection while elevated should also use gnss" (Mon Nov 16, 1:53 pm, at 2:34:30 pm); see item 53.
     Done in part (2026-12-26), not on the phone: the subway flag dropped 30 s after the train last moved on elevated track.
     Now it's held 2 min while the fixes stay within 60 m of it. The route is right for 60.5% of the time riding (59.2% before).
-    Left: the stop at 10:29 pm is still not listed, though the replayed speed is 0 there for 37 s.
+    The stop at 10:29 pm (Simpson St), done: it was found and moved to where the train stood, then dropped as a departure's pull fading.
 32. Transfer held wrongly: "false resumption of transfer" once the train moved south from Woodlawn
     (Tue Oct 27, 10:04 pm, at 11:15 pm); the D from 161 St to 155 St marked transfer the whole way,
     then 55 mph as soon as it moved (11:36 pm; the jump is item 18's).
@@ -2014,7 +2014,7 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
       Listed twice, a few seconds apart, 49 times over 75 rides: a stop guessed or moved before its lurch was decided on. Fixed: 1 left.
       Standing still after a leg the live speed missed or that was crawled, done (2026-12-26): tapped stops with none listed 42 to 36 of 518,
       and to 33 with those where the smoothed speed stood 15 s or more between two others.
-      Of those left, 18 have the replayed speed at 0 there: mostly no stillness found, or steps just before (`data/work/i64/missctx.py`, `whymiss.py`).
+      By now 29 are left (item 31), and 14 have the replayed speed at 0 there: mostly no stillness found, or steps just before (`data/work/i64/missctx.py`, `whymiss.py`).
     - Legs far off their track's length: 61 of 420 to 30 of 445. With GNSS above ground, most such legs have a wrong stop or station, not speed.
       Long legs the speed sags over are now held to the track by its sigmas (`c563a15`): 90th percentile 3.53 to 3.09 mph.
     - Waiting for a train, the speed drifted to the 55 mph cap, and the next train left at that (item 52). Done (`273968a`):
