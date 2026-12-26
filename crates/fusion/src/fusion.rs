@@ -307,6 +307,12 @@ const EARLY_LURCH_S: f64 = 60.0;
 const JUDGED_AFTER_S: f64 = 75.0;
 /// The filter's speed (m/s) in a stand, and a stop this close (s) to one is of it.
 const STOOD_MPS: f64 = 0.5;
+/// The train left a stop when its smoothed speed was last under [`STOOD_MPS`] before it passed this (m/s).
+/// It's within 2 s of the rider's tap at 97% of 354 stops whose pull was felt, and at 18 of 28 whose pull wasn't;
+/// 4 of the 5 felt over [`PULL_FELT_LATE_S`] after the tap (up to 1:15) were a later pull, and this has them right.
+const PULLED_AWAY_MPS: f64 = 4.0;
+/// The closing can be heard this much after the train left, too (86 St, `20261101-204029`, 9:12 pm: 1.8 s).
+const PULL_FELT_LATE_S: f64 = 5.0;
 const STOOD_NEAR_S: f64 = 10.0;
 /// How many of the stops found last the one before a stop is looked for in: they aren't all found in order.
 const STOP_BEFORE_OF: usize = 4;
@@ -825,6 +831,8 @@ pub struct Fusion {
     strapped: std::cell::RefCell<Vec<Velocity>>,
     strapped_stale: bool,
     next_strapped_ns: std::cell::Cell<i64>,
+    /// When the train left each stop by the smoothed speed (see [`PULLED_AWAY_MPS`]).
+    pulled_away: Vec<i64>,
     /// How many of `train_stops` were judged (see [`Self::stops_ridden_through`]).
     stops_judged: usize,
     /// When the rider first walked, if before any train was felt leaving (see [`Self::between_trains`]).
@@ -1001,6 +1009,7 @@ impl Fusion {
             strapped: Default::default(),
             strapped_stale: false,
             next_strapped_ns: Default::default(),
+            pulled_away: Vec::new(),
             stops_judged: 0,
             walked_in_ns: None,
             waiting_ns: None,
@@ -3009,9 +3018,36 @@ impl Fusion {
             let speeds = self
                 .strapdown
                 .smoothed_lately(&self.stands(stop.t_ns - s_ns(RECORD_MAX_DWELL_S)));
+            self.pulled_away(k, &speeds);
             self.stop_ridden_through(k, &speeds);
             self.name_by_distance(k, &speeds);
         }
+    }
+
+    /// Keeps when the train left the stop before the one numbered `k`, by `speeds` (see [`PULLED_AWAY_MPS`]).
+    fn pulled_away(&mut self, k: usize, speeds: &[Velocity]) {
+        let to = self.train_stops[k].0.t_ns;
+        let lag = (RECORDS_SETTLE_S * 1e9) as i64;
+        let since = to - (RECORD_MAX_DWELL_S * 1e9) as i64;
+        let Some(from) = recent(&self.train_stops, |x| x.0.t_ns, since, lag)
+            .iter()
+            .map(|(s, ..)| s.t_ns)
+            .filter(|&t| t < to)
+            .max()
+        else {
+            return;
+        };
+        let at = |t: i64| speeds.partition_point(|v| v.t_ns <= t);
+        let between = &speeds[at(from)..at(to)];
+        let stood = between.iter().position(|v| v.speed_mps < STOOD_MPS);
+        let Some(between) = stood.map(|i| &between[i..]) else {
+            return;
+        };
+        let Some(rode) = between.iter().position(|v| v.speed_mps > PULLED_AWAY_MPS) else {
+            return;
+        };
+        let left = between[..rode].iter().rfind(|v| v.speed_mps < STOOD_MPS);
+        self.pulled_away.extend(left.map(|v| v.t_ns));
     }
 
     /// Moves the stop numbered `k`, if the train rode on through it by `speeds` (see [`Self::stops_ridden_through`]).
@@ -3252,6 +3288,7 @@ impl Fusion {
             recent(&self.departures, |&d| d, from, lag),
             recent(&self.step_windows, |&(t, _)| t, from, lag),
             recent(&self.station_history, |&(_, last, _)| last, from, lag),
+            recent(&self.pulled_away, |&t| t, from, lag),
         );
         let readings = recent(&self.car_readings, |&(t, ..)| t, from, lag);
         let span = (CAR_SPAN_S * 1e9) as i64;
@@ -4981,6 +5018,7 @@ fn stop_records(
     surges: &[i64],
     step_windows: &[(i64, bool)],
     named: &[(i64, i64, &'static Station)],
+    pulled_away: &[i64],
 ) -> Vec<StopRecord> {
     let s_ns = |s: f64| (s * 1e9) as i64;
     type Found = (train_stops::Stop, Option<&'static Station>, bool);
@@ -5104,7 +5142,17 @@ fn stop_records(
                 None => (None, None),
             }
         } else {
-            (None, ridden_departure)
+            // By the speed, if the pull wasn't felt, or a later one was taken for it.
+            let after = cycle.map_or(stop.t_ns, |c| c.close_ns - s_ns(PULL_FELT_LATE_S));
+            let left = pulled_away
+                .iter()
+                .copied()
+                .find(|&t| t > after && t > stop.t_ns + s_ns(DEPART_AFTER_STOP_S) && t < limit);
+            let departed = match (ridden_departure, left) {
+                (Some(felt), Some(left)) if felt > left + s_ns(PULL_FELT_LATE_S) => Some(left),
+                (felt, left) => felt.or(left),
+            };
+            (None, departed)
         };
         // A curve's pull read as braking: a stop only if the doors were heard (see [`train_stops::CURVE_RAD_S`]).
         // Or the phone shaking on (see [`LURCH_STILL_S`]), unless that's the rider walking off.
@@ -5784,6 +5832,7 @@ mod tests {
             &[204 * S],
             &windows(0, 400, 0..0),
             &[],
+            &[],
         );
         assert_eq!(r.len(), 2);
         assert!(!r[0].on_platform && !r[0].rider_left());
@@ -5807,6 +5856,7 @@ mod tests {
             &[175 * S],
             &windows(0, 300, 0..0),
             &[],
+            &[],
         );
         assert_eq!(r.len(), 1);
         assert_eq!(r[0].stopped_ns, 139 * S);
@@ -5815,6 +5865,7 @@ mod tests {
             &[cycle(103, 125)],
             &[135 * S],
             &windows(0, 300, 0..0),
+            &[],
             &[],
         );
         assert_eq!(r.len(), 1);
@@ -5829,7 +5880,7 @@ mod tests {
         };
         let still = windows(0, 300, 0..0);
         let records = |cycles: &[DoorCycle], steps: &[(i64, bool)]| {
-            stop_records(&[moving(100)], cycles, &[175 * S], steps, &[]).len()
+            stop_records(&[moving(100)], cycles, &[175 * S], steps, &[], &[]).len()
         };
         assert_eq!(records(&[], &still), 0);
         assert_eq!(records(&[cycle(103, 125)], &still), 1);
@@ -5907,6 +5958,7 @@ mod tests {
             &[260 * S],
             &windows(0, 300, 104..144),
             &[],
+            &[],
         );
         assert!(r[0].rider_left());
         assert_eq!(r[0].alighted_ns, Some(100 * S));
@@ -5925,6 +5977,7 @@ mod tests {
             &[87 * S],
             &windows(0, 700, 345..470),
             &[],
+            &[],
         );
         assert!(!r[0].rider_left());
         assert_eq!(r[0].alighted_ns, None);
@@ -5934,6 +5987,7 @@ mod tests {
             &[],
             &[60 * S],
             &windows(0, 700, 345..470),
+            &[],
             &[],
         );
         assert!(r[0].rider_left());
@@ -5959,7 +6013,7 @@ mod tests {
         w.iter_mut()
             .filter(|(t, _)| *t == 196 * S || *t == 200 * S)
             .for_each(|(_, s)| *s = true);
-        let r = stop_records(&[stop(100)], &[], &[210 * S], &w, &[]);
+        let r = stop_records(&[stop(100)], &[], &[210 * S], &w, &[], &[]);
         assert_eq!(r[0].boarded_ns, Some(200 * S));
         assert_eq!(r[0].departed_ns, Some(210 * S));
         assert!(r[0].rider_left());
@@ -5974,6 +6028,7 @@ mod tests {
             &[cycle(103, 125)],
             &[130 * S],
             &windows(0, 300, 104..120),
+            &[],
             &[],
         );
         assert!(!r[0].rider_left());
@@ -5990,7 +6045,7 @@ mod tests {
         let found = missed_stop(&w, &[], &[30 * S], 210 * S).unwrap();
         assert_eq!(found.t_ns, 94 * S);
         assert_eq!(found.score, MISSED_STOP_SCORE);
-        let r = stop_records(&[(found, None, true)], &[], &[210 * S], &w, &[]);
+        let r = stop_records(&[(found, None, true)], &[], &[210 * S], &w, &[], &[]);
         assert_eq!(r[0].alighted_ns, Some(100 * S));
         assert_eq!(r[0].boarded_ns, Some(200 * S));
         assert!(r[0].rider_left());
@@ -6031,6 +6086,7 @@ mod tests {
             &[130 * S],
             &windows(0, 300, 60..104),
             &[],
+            &[],
         );
         assert!(r[0].on_platform);
         assert_eq!(r[0].dwell_s(), None);
@@ -6048,10 +6104,32 @@ mod tests {
             &[],
             &windows(0, 300, 0..0),
             &[],
+            &[],
         );
         assert_eq!(r.len(), 2);
         assert_eq!(r[0].departed_ns, Some(151 * S));
         assert_eq!(r[0].dwell_s(), Some(51.0));
+    }
+
+    #[test]
+    fn a_departure_not_felt_is_when_the_speed_left_0() {
+        let departed = |felt: &[i64]| {
+            let w = windows(0, 300, 0..0);
+            let left = [131 * S];
+            let r = stop_records(
+                &[stop(100), stop(250)],
+                &[cycle(103, 125)],
+                felt,
+                &w,
+                &[],
+                &left,
+            );
+            r[0].departed_ns
+        };
+        assert_eq!(departed(&[]), Some(131 * S));
+        // The pull itself is dated better, unless it's a later one.
+        assert_eq!(departed(&[133 * S]), Some(133 * S));
+        assert_eq!(departed(&[180 * S]), Some(131 * S));
     }
 
     #[test]
