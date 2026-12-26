@@ -1510,7 +1510,9 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
     Mostly done (2026-12-26), not on the phone: tapping or moving the phone as the train leaves looks like steps,
     so its departure wasn't taken as the rider's. Now the train's motion ends the transfer too, after 20 s of riding, 10 s of it with no steps.
     Over all 75 rides "transfer" shows for 7:20 while moving over 10 mph, from 15:00 (`data/work/i64/transfer.py`).
-    Left: 20 to 50 s after some departures, and walking whose smoothed speed is far too high (33 mph, Sat Nov 14, 7:01 pm, at 7:34 pm).
+    Walking whose smoothed speed was far too high (33 mph for 2:30, Sat Nov 14, 7:01 pm, at 7:34 pm), done:
+    the wait for the next train can't end before the rider's last walk.
+    Left: 20 to 50 s after some departures.
 33. Walking speed wrong: "walking 55 mph" (Mon Oct 26, 8:08 pm, at 8:41 pm);
     6.7 mph walking at a normal pace with GNSS Doppler (Tue Oct 27, 5:23 pm, at 5:33 pm).
     Live done, not on the phone (2026-11-08, replayed with `skip_still`): both were walking off a train underground.

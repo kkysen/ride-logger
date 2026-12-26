@@ -346,6 +346,8 @@ const RIDING_S: f64 = 20.0;
 const RIDING: f64 = 2.0;
 /// With no steps for this long (s).
 const RIDING_STILL_S: f64 = 10.0;
+/// Waiting for a train, this many step windows in a row with steps are a walk, not the phone moved about in a hand.
+const WAIT_WALK_WINDOWS: usize = 3;
 /// The most a train speeds up by (m/s^2).
 const TRAIN_ACCEL_MPS2: f64 = 1.4;
 /// The filter is sure of a speed this many of its sigmas over 0: it's some 4 times too sure of them.
@@ -2328,11 +2330,22 @@ impl Fusion {
                             .take_while(|&&(at, _)| at <= t + near)
                             .any(|&(_, steps)| steps)
                     };
+                    // Nor if they walked again after it: the shaking of a walk to the 1 read 33 mph for 2:30
+                    // (Sat Nov 14, 7:01 pm, at 7:34 pm).
+                    let walked = self
+                        .step_windows
+                        .windows(WAIT_WALK_WINDOWS)
+                        .rev()
+                        .skip_while(|w| w[0].0 >= departed)
+                        .take_while(|w| w[0].0 > since)
+                        .find(|w| w.iter().all(|&(_, steps)| steps))
+                        .and_then(|w| w.last())
+                        .map_or(since, |&(at, _)| at);
                     let departed = self
                         .strapdown
                         .smoothed_lately(&self.stands(since))
                         .iter()
-                        .filter(|v| v.t_ns > since)
+                        .filter(|v| v.t_ns > walked)
                         .find(|v| {
                             v.speed_mps > RUN_MAX_MPS.max(SURELY_SIGMAS * v.sigma_mps)
                                 && !stepped(v.t_ns)
