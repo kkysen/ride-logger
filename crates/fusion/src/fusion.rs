@@ -174,6 +174,11 @@ const ALIGHT_OF: usize = 4;
 const PLATFORM_WINDOWS: usize = 3;
 const PLATFORM_BEFORE_S: f64 = 24.0;
 const PLATFORM_LAST_S: f64 = 8.0;
+/// This long (s) after a train left with the rider aboard, with no stop since, steps are along it
+/// (see [`Fusion::along_the_train`]). Any longer, and a stop was likely missed.
+const ALONG_MAX_S: f64 = 150.0;
+/// And only while the train moves faster (m/s): just after a stop, one found late is the rider walking off.
+const ALONG_MPS: f64 = 3.0;
 /// A stop the lurch detector missed, found from the rider walking off: in the subway, a departure after at least
 /// [`MISSED_STOP_WALK_WINDOWS`] step windows (24 s, more than the rider walks along a moving train), starting with a
 /// walk off ([`ALIGHT_WINDOWS`] of [`ALIGHT_OF`]), riding before it (a departure, with no stop found from it, nor from
@@ -1812,7 +1817,9 @@ impl Fusion {
                 |m| recent(m.end_ns, VERTICAL_RECENT_S),
             )
             .pop();
+        let along = self.along_the_train(t, estimate.speed_mps, &records);
         let mode = match (vertical, gait) {
+            _ if along => Mode::Subway { underground },
             (Some(m), _) if m.kind == crate::vertical::Kind::Stairs => Mode::Stairs {
                 up: m.change_m > 0.0,
             },
@@ -2297,6 +2304,30 @@ impl Fusion {
     fn between_trains(&self, t: i64, records: &Records) -> bool {
         self.on_foot(t, records)
             .is_some_and(|(_, boarded)| boarded.is_none())
+    }
+
+    /// Whether the rider is aboard a train between stations, so steps are along it, and its climbing or descending
+    /// isn't stairs: it left with them, and hasn't stopped since. On the G, walking through the open gangways from
+    /// Smith-9 Sts showed as walking, then a minute of stairs down, as it left the viaduct (Fri Nov 27, 6:20 pm).
+    fn along_the_train(&self, t: i64, speed_mps: f64, records: &Records) -> bool {
+        let Some(&left) = self.departures.last() else {
+            return false;
+        };
+        // Or the pull easing just after it left, which feels like a stop.
+        let before = |stop: i64| ((stop - left) as f64 * 1e-9) < LIKELY_AFTER_DEPARTURE_S;
+        self.context.in_subway
+            && t > left
+            && speed_mps > ALONG_MPS
+            && (t - left) as f64 * 1e-9 <= ALONG_MAX_S
+            && self
+                .train_stops
+                .iter()
+                .rev()
+                // Found in about time order: the last few cover a stop found out of order.
+                .take(4)
+                .all(|(stop, ..)| before(stop.t_ns))
+            && self.likely_stop_unwalked(t).is_none_or(|s| before(s.t_ns))
+            && !self.between_trains(t, records)
     }
 
     /// Once the rider is found to have left on a train, tells [`Self::strapdown`] they were on foot until then.
@@ -5877,6 +5908,24 @@ mod tests {
         // Standing again, it holds again.
         f.step_windows.push((160 * S, false));
         assert_eq!(f.estimate(161 * S).speed_mps, 0.0);
+    }
+
+    #[test]
+    fn steps_between_stations_are_along_the_train() {
+        let mut f = Fusion::whole_ride();
+        f.context.in_subway = true;
+        let along = |f: &Fusion, t_s: i64, mps: f64| f.along_the_train(t_s * S, mps, &f.records());
+        assert!(!along(&f, 130, 8.0), "no train has left");
+        f.train_stops.push(stop(80));
+        f.departures.push(100 * S);
+        assert!(along(&f, 130, 8.0));
+        assert!(!along(&f, 130, 1.0), "standing");
+        assert!(!along(&f, 300, 8.0), "too long ago");
+        // The pull easing just after leaving isn't a stop; the next station's is.
+        f.train_stops.push(stop(103));
+        assert!(along(&f, 130, 8.0));
+        f.train_stops.push(stop(160));
+        assert!(!along(&f, 170, 8.0));
     }
 
     fn stop(t_s: i64) -> (train_stops::Stop, Option<&'static Station>, bool) {
