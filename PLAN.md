@@ -1928,6 +1928,28 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
     Left: such a stop shows only about a minute after its closing, and 4 of the 41 are timed 20 to 55 s late
     (long dwells, whose opening isn't used). Live speed over the legs is about the same: within 0.7 to 1.3 of the track 127 to 122 of 265.
     The rides of Sat Dec 19, 7:52 pm and Sun Dec 20, 3:07 am, pulled with this one, have no notes (car 1862 is tagged on the second).
+64. The speed underground (rider, 2026-12-26: "I want underground speed to actually be good", with the rides above ground as the control).
+    Done (`738b57a`), not on the phone: `strapdown.rs`, inertial navigation between stops, in place of a learned travel axis and bias.
+    It replaces the live estimator wherever there's no GNSS; items 19, 27, and 52 were its axis and bias, so check them on the next rides.
+    Scored with all GNSS hidden, against satellite speeds on 70 legs above ground (75 rides; the constants were chosen on the same rides):
+    replayed median error 4.57 to 0.50 mph, 90th percentile 19.8 to 3.8; live 7.27 to 2.43, 90th percentile 25.7 to 17.0.
+    Live distance within 0.7 to 1.3 of the track over 373 legs: 42% to 74%.
+    What mattered most, in order:
+    - Zero velocity at each stop, measuring gravity and the gyro's bias together, and only while the phone is steady:
+      a stop's record can run past its departure, and gravity learned while pulling away spoils the next leg.
+    - Dropping stops the rest of the ride contradicts (a lurch at 17 mph before Times Sq on Tue Oct 20, 3:14 pm).
+    - Telling a standing train from 5 s of stillness: the shaking, the turning, the magnetic field, and the air pressure.
+      Over 4 for 54% of standing seconds, 0.3% of those at 5 to 15 mph, none faster.
+      Fitted to the taps alone it called slow, steady trains above ground standing (the J at 8 to 14 mph); satellite speeds fixed that.
+    Tried and dropped: a heading state holding sideways speed to 0 (`data/work/i64/strapdown.heading.rs`):
+    drift at stops 14.5 to 9.4 mph, but the live distance fell from 0.97 to 0.90 of the track, as a wrong heading eats speed.
+    Track lengths agree with GNSS to about 1% over 49 legs, so a leg far off its track has a wrong stop or station.
+    Open:
+    - The live speed just after a stop: still over 2 mph 10 s after 40% of the "train stopped" taps (35% before), over 10 mph 19% (25% before).
+      Before a stop is known, the live speed has drifted by a median 14 mph over the leg.
+    - Use it for the stops themselves: mid-tunnel stops (item 55), false stops (items 30, 39), and stations told apart by distance (item 62).
+    - The filter is about 4 times too sure of its speed, so its sigmas aren't to be trusted yet.
+    Tools, all scratch in `data/work/i64/`: `both.sh` (scores), `tapscore.py`, `ev2.py`, `stillfit3.py`, `cost.sh`, `gap.sh`.
 
 ## Future: flights
 - Same logger, in airplane mode: GNSS is receive-only and usually keeps working; needs a window seat, expect weak signal and gaps.
