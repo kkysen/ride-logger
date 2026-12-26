@@ -1760,6 +1760,8 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
     - The same on the phone, next time it's connected (rider, 2026-12-26), in this order:
       save the SHA-256 of every ride file on the phone to the laptop, pull the new rides, and only then install,
       as a version with the marker's `packing` line starts repacking as soon as the app is opened.
+      It should repack them all by itself (rider, 2026-12-26), in the foreground with a notification, as Android stops
+      a background job after about 10 minutes. Not tried on the phone yet: watch the first few rides there.
       Then check the repacked rides' hashes and contents against the laptop's.
 43. Done, not on the phone (`9e8a903`, `2211995`): live speed over 100 mph outdoors (Mon Nov 9, 12:50 pm, at 1:06:32 pm): "it's going crazy high speeds now
     even outdoors with gnss doppler, over 100 mph", 44 s after boarding (1:05:48 pm).
