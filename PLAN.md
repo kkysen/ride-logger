@@ -1571,6 +1571,10 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
     So the cell can be gone for a whole run; the station must come from the rest then.
     Again (Mon Nov 16, 2:57 pm): "missed cell stations on 4 express from Utica to Franklin" (at 3:32:25 pm)
     and "missing cell still at Brooklyn museum" (on the 2, at 3:35:01 pm).
+    Mostly fixed (2026-12-26), not on the phone: on that last ride the cells were there, a new one at each station; the app's table lacked them,
+    as it had only the 53 the rider tagged up to Oct 24. `station_cells_from_stops.py` adds 246 from the stops of all 75 rides.
+    On rides left out, underground, it names 74% of the stops, 96% as the replay did. Tapped stops named: 456 to 468 of 518.
+    Left: Franklin Av and Eastern Pkwy (cells 29444478 and 86, 29444477 and 85) aren't in it, as the replay names neither stop.
 36. Wrong car number shown (Tue Nov 3, 6:01 pm, at 6:14 pm): the app's car number was wrong;
     the rider's tags are right: 5546 on the W (6:04 pm) and 5048 on the Q (6:19 pm).
     Why (checked 2026-11-08): the app shows the car beacon's ID as "car" (`Status::car`, `MainActivity.kt`),
@@ -1858,6 +1862,11 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
     "other app put gps back at Wilson on the L" (at 3:35:18 pm, so another app had a fix there when ours did not);
     "now it's at Chauncey J" (at 3:36:47 pm, the app's position was back at Chauncey St on the J).
     Find where our fixes stop and resume (the GNSS stream, the receiver, the fix filter), and whether our filter rejected good fixes.
+    Found and fixed (2026-12-26), not on the phone: no GPS fix at all from Utica Av to Grand Army Plaza, being underground, and none rejected.
+    Android's own location put the phone at Wilson Av (27 to 42 m sure), then Chauncey St (40 to 112 m), off some misplaced access point,
+    and the app followed it: two stops named there, and the position up to 3 km off.
+    A station it names is now turned down if no line goes there from the last one named, within 5 min of it.
+    Over 75 rides nothing else changes. Of 575 pairs of stops in a row, 10 shared no line, 3 of them these; now 7, all real changes.
 55. Mid-tunnel stops missed or late, from the 1 on Sun Nov 15, 2:08 pm:
     "stopped very briefly in the tunnel about 20-30 s ago" (at 2:12:53 pm);
     "stopped in the tunnel a few seconds earlier than my tap" (at 2:18:30 pm);
