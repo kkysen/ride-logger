@@ -2063,6 +2063,14 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
       held whether or not the train braked, it was worse (6875). Kept in `data/work/i64/strapdown.ahead.rs`.
       Tried and dropped: speed from the train's sound. On rides it wasn't fitted to, sound and shaking together are 7.3 mph off (rms),
       shaking alone 8.3, sound alone 8.6: too little for the bigger model.
+      What the drift is (2026-12-26, `data/work/i64/tilt.py`): gravity at neighboring stops, carried by the gyro, differs by a median 2.28 degrees
+      over 370 legs with nothing taken out, 1.05 with one bias for the phone, and 0.84 with the bias learned over the ride so far, which is about 11 mph after 1:30.
+      What's left grows with the time between stops (0.5 degrees at 1:20, 2.1 over 3:20), so it's the gyro, not the platforms.
+      So the IMU alone won't do much better on long legs: it takes something outside it.
+      Tried and dropped (2026-12-26): the raw gyro (Android's own bias, changed about 100 times a ride, takes out most of the error);
+      telling what's left from Android's bias or its changes (0.76 to 0.73 degrees on rides left out of the fit);
+      a better first bias and a sigma per axis (no change); a slower bias walk, 1 to 5e-6 for 8e-6
+      (live legs over 5 mph off 30% to 23%, but all of it in one half of the rides, the other slightly worse: `halves.py`).
     - Departures missing or late: the pull went unfelt, or a later one was taken. Done: the smoothed speed dates them.
       "Train started" taps with no departure 48 to 30 of 412 (74 before the doubled stops went), legs with both ends 462 to 488.
       Then to 26 (2026-12-26), with closings heard after the train left no longer hiding when it did; most of those left are the rider having left that train.
