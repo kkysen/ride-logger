@@ -116,6 +116,7 @@ enum Event {
     Cell(Option<i64>),
     NetworkFix(Box<(f64, f64, Option<f64>)>),
     Audio(u32, Box<AudioSamples>),
+    Heard(Box<crate::heard::Heard>),
     Ble(Box<(Vec<u8>, i32)>),
     /// A GTFS-realtime response body that came back, and when it was requested (unix ms).
     Transit(Box<(Vec<u8>, i64)>),
@@ -142,6 +143,9 @@ pub struct Options {
     pub gnss_outages: Option<GnssOutages>,
     /// For comparison only: leave the audio out, as before door cycles were heard.
     pub ignore_audio: bool,
+    /// For replaying many rides again and again: keep what's heard in the audio in this folder,
+    /// and use what's kept there instead of the audio (see [`crate::heard`]).
+    pub heard_dir: Option<std::path::PathBuf>,
     /// For scoring only: leave the smoothed speeds unheld to the track (see [`Fusion::set_track_hold`]).
     pub no_track_hold: bool,
     /// Leave out [`Replay::statuses`], for what doesn't show them: about a fifth of a replay's time.
@@ -404,17 +408,36 @@ pub fn replay_with_hook(
     {
         // Still packed where recompressed: each chunk is decoded once, just ahead of when it's fed.
         let path = session.stream_path("audio");
-        sources.push(in_order(
-            audio_times(rate, channels, session.stream_chunks("audio")?, &cuts),
-            || {
+        if let Some(dir) = &options.heard_dir {
+            let kept = crate::heard::cache_path(dir, &path, &cuts)?;
+            if !kept.exists() {
                 let chunks = session.stream_chunks("audio")?;
-                Ok(Box::new(audio_events(rate, channels, chunks, cuts.clone())))
-            },
-            || {
-                let chunks = chunks_of(read_stream_file(&path)?);
-                audio_events(rate, channels, chunks, cuts.clone()).collect()
-            },
-        )?);
+                let reads = audio_events(rate, channels, chunks, cuts.clone());
+                crate::heard::write(
+                    &kept,
+                    reads.map(|read| match read? {
+                        (t, Event::Audio(rate, audio)) => Ok((t, rate, *audio)),
+                        _ => unreachable!("only audio"),
+                    }),
+                )?;
+            }
+            let events = crate::heard::read(&kept)?
+                .into_iter()
+                .map(|(t, h)| (t, Event::Heard(Box::new(h))));
+            sources.push((events.len(), Box::new(events)));
+        } else {
+            sources.push(in_order(
+                audio_times(rate, channels, session.stream_chunks("audio")?, &cuts),
+                || {
+                    let chunks = session.stream_chunks("audio")?;
+                    Ok(Box::new(audio_events(rate, channels, chunks, cuts.clone())))
+                },
+                || {
+                    let chunks = chunks_of(read_stream_file(&path)?);
+                    audio_events(rate, channels, chunks, cuts.clone()).collect()
+                },
+            )?);
+        }
     }
     let total = sources.iter().map(|s| s.0).sum::<usize>().max(1);
     // Fusion keeps every accelerometer and gyro sample (the first sources), and some records.
@@ -510,6 +533,7 @@ pub fn replay_with_hook(
             Event::Cell(c) => fusion.on_cell(t, c),
             Event::NetworkFix(f) => fusion.on_network_fix(t, f.0, f.1, f.2),
             Event::Audio(rate, audio) => fusion.on_audio(t, rate, *audio),
+            Event::Heard(heard) => fusion.on_heard(t, *heard),
             Event::Ble(b) => fusion.on_ble(t, &b.0, b.1),
             Event::Transit(b) => fusion.on_transit(t, b.1, &b.0),
         }

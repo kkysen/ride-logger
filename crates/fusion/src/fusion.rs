@@ -28,6 +28,7 @@ use ride_session::proto::{GnssMeasurementsEvent, GnssNavigationMessage};
 use crate::car_beacons::{self, CarReading, CarTracker};
 use crate::doors::ChimeCars;
 use crate::doors::{DoorCycle, DoorDetector};
+use crate::heard::Heard;
 use crate::live_speed::{Estimate, LiveSpeedEstimator, Passed, SUBWAY_MAX_SPEED_MPS, Settling};
 use crate::position::{PositionEstimate, PositionInput, smooth};
 use crate::satellites::Satellites;
@@ -391,6 +392,8 @@ enum Pending {
     WifiScan(Vec<String>),
     /// Microphone samples from a stream frame, with the recorder's (frame, elapsed realtime ns) timestamps.
     Audio(Box<AudioSamples>),
+    /// What a read of audio told, heard before (see [`crate::heard`]).
+    Heard(Box<Heard>),
     /// The magnetic field (uT, in the phone's frame).
     Mag([f64; 3]),
     /// The air pressure (hPa).
@@ -469,7 +472,7 @@ impl Pending {
             Self::Fix(_) => 2,
             Self::Measurements(_) => 3,
             Self::WifiScan(_) => 4,
-            Self::Audio(_) => 5,
+            Self::Audio(_) | Self::Heard(_) => 5,
             Self::Mag(_) => 6,
             Self::Cell(_) => 7,
             Self::NetworkFix(..) => 8,
@@ -562,6 +565,7 @@ fn step_estimator(
     match input {
         Pending::WifiScan(_)
         | Pending::Audio(_)
+        | Pending::Heard(_)
         | Pending::Mag(_)
         | Pending::Pressure(_)
         | Pending::Cell(_)
@@ -1132,6 +1136,11 @@ impl Fusion {
     pub fn on_audio(&mut self, t_ns: i64, rate_hz: u32, audio: AudioSamples) {
         self.doors.get_or_insert_with(|| DoorDetector::new(rate_hz));
         self.arrive(t_ns, Pending::Audio(Box::new(audio)));
+    }
+
+    /// [`Self::on_audio`], for audio heard before (see [`crate::heard`]).
+    pub fn on_heard(&mut self, t_ns: i64, heard: Heard) {
+        self.arrive(t_ns, Pending::Heard(Box::new(heard)));
     }
 
     /// When the subway detector switched on (true) or off, in order.
@@ -2665,14 +2674,17 @@ impl Fusion {
             }
             return;
         }
-        if let (Pending::Audio(a), Some(doors)) = (&input, &mut self.doors) {
-            let cycles = doors.on_audio(a.first_frame, &a.samples, &a.timestamps);
-            if let Some(c) = doors.last_chime()
-                && self.chimes.last() != Some(&c)
-            {
-                self.chimes.push(c);
-            }
-            for cycle in cycles {
+        let heard = match &input {
+            Pending::Audio(a) => self
+                .doors
+                .as_mut()
+                .map(|doors| Heard::new(doors, a, self.chimes.last().copied())),
+            Pending::Heard(h) => Some((**h).clone()),
+            _ => None,
+        };
+        if let Some(heard) = heard {
+            self.chimes.extend(heard.chime);
+            for cycle in heard.cycles {
                 if !self.before_next_station(cycle) {
                     self.on_door_cycle(t_ns, cycle);
                 }
@@ -3836,6 +3848,7 @@ impl Fusion {
             Pending::Accel(_)
             | Pending::WifiScan(_)
             | Pending::Audio(_)
+            | Pending::Heard(_)
             | Pending::Mag(_)
             | Pending::Pressure(_)
             | Pending::Cell(_)

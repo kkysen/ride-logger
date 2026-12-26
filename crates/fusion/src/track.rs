@@ -4,6 +4,7 @@
 //! Each sample between two stops is placed along the track by the share of the distance its speeds cover,
 //! so the speeds still set when the train was where.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -713,7 +714,20 @@ pub struct Joined {
 
 /// The least time (s) a train takes from a stop to a stop `length` (m) along: speeding up and braking as fast as
 /// [`subway_accel_limits`] allows, at most at [`SUBWAY_MAX_SPEED_MPS`] between.
+/// The same few lengths are asked for again and again (at each look at the stop records), so each is found once.
 fn fastest_s(length: f64) -> f64 {
+    thread_local! {
+        static FOUND: RefCell<HashMap<u64, f64>> = RefCell::default();
+    }
+    if let Some(s) = FOUND.with_borrow(|f| f.get(&length.to_bits()).copied()) {
+        return s;
+    }
+    let s = find_fastest_s(length);
+    FOUND.with_borrow_mut(|f| f.insert(length.to_bits(), s));
+    s
+}
+
+fn find_fastest_s(length: f64) -> f64 {
     let braking = subway_accel_limits(0.0).1;
     // Speeding up step by step (v^2 grows by 2 a dx), each step's time at the speed at its middle.
     let steps = 1000;
