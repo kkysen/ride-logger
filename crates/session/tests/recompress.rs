@@ -408,3 +408,42 @@ fn a_ride_recompressed_before_audio_was_packed_is_done_again_once() {
         .unwrap();
     assert_eq!(after.chunks, recorded);
 }
+
+#[test]
+fn a_ride_recompressed_twice_at_once_is_done_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let info = SessionInfo {
+        format_version: FORMAT_VERSION,
+        streams: vec![StreamInfo {
+            name: "accel".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    write_session_info(dir.path(), &info).unwrap();
+    write_stream(dir.path(), "accel", 200);
+    let read = || {
+        Session::open(dir.path())
+            .unwrap()
+            .read_stream("accel")
+            .unwrap()
+            .chunks
+    };
+    let before = read();
+    let start = std::sync::Barrier::new(4);
+    let mut done: Vec<usize> = std::thread::scope(|s| {
+        let calls: Vec<_> = (0..4)
+            .map(|_| {
+                s.spawn(|| {
+                    start.wait();
+                    recompress_session(dir.path(), LEVEL).unwrap().len()
+                })
+            })
+            .collect();
+        calls.into_iter().map(|c| c.join().unwrap()).collect()
+    });
+    done.sort();
+    assert_eq!(done, [0, 0, 0, 1]);
+    assert_eq!(read(), before);
+    assert!(!needs_recompression(dir.path()));
+}

@@ -20,6 +20,7 @@
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Seek, Write};
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 
 use anyhow::Context;
 use prost::Message;
@@ -39,6 +40,10 @@ pub const MARKER: &str = ".recompressed";
 /// A later way that's worth redoing rides for changes this.
 const PACKING: &str = "packing: 2";
 const TMP_SUFFIX: &str = ".recompress-tmp";
+/// Held while a session is recompressed: two at once on the same one would share its temporary files,
+/// and one could rename the other's unfinished file over the original.
+/// Android can start the app's job again while a stopped one's call is still running.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -152,9 +157,12 @@ pub fn needs_recompression(dir: &Path) -> bool {
 
 /// Recompresses every stream of the session in `dir`, in name order; writes [`MARKER`] once all were handled.
 /// Does nothing if it needn't (see [`needs_recompression`]).
+/// One session is done at a time in a process; a second call waits for the first.
 /// A stream that `session.pb` has a `content_sha256` for is checked against it and kept on a mismatch;
 /// the ones without get theirs written into `session.pb` (atomically) once all were handled.
 pub fn recompress_session(dir: &Path, level: i32) -> anyhow::Result<Vec<(String, Outcome)>> {
+    // Checked once it's held, as the call waited for may have done this session.
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     if !needs_recompression(dir) {
         return Ok(Vec::new());
     }
