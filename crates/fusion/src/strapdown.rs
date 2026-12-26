@@ -167,6 +167,8 @@ struct Step {
     still: f64,
     /// How fast a train shaking as in the last [`STILL_STEPS`] steps goes (m/s), every [`PACE_STEPS`] steps.
     pace: Option<f64>,
+    /// How much likelier those are of the rider on a train than waiting for one (a log ratio), as often.
+    riding: Option<f64>,
 }
 
 /// What a step says of whether the train stood, as means over the step and variances of [`BLOCK_S`] means about them.
@@ -399,6 +401,7 @@ impl Strapdown {
                 shake: Shake::default(),
                 still: 0.0,
                 pace: None,
+                riding: None,
             });
             return;
         }
@@ -414,6 +417,7 @@ impl Strapdown {
                 shake: Shake::default(),
                 still: 0.0,
                 pace: None,
+                riding: None,
             }
         });
         let carried = rotate(next, a);
@@ -446,6 +450,21 @@ impl Strapdown {
         self.shaking.hpa.1 += 1.0;
     }
 
+    /// How much likelier the rider was on a train than waiting for one from `from` to `to` (a log ratio),
+    /// if the sensors say for most of it: a hand and steps shake the phone more than a train does,
+    /// and the magnetic field changes less.
+    pub fn riding(&self, from: i64, to: i64) -> Option<f64> {
+        let a = self.steps.partition_point(|s| s.t_ns < from);
+        let b = self.steps.partition_point(|s| s.t_ns <= to);
+        let (n, sum) = self
+            .steps
+            .range(a..b.max(a))
+            .filter_map(|s| s.riding)
+            .fold((0, 0.0), |(n, sum), x| (n + 1, sum + x));
+        let all = (b.max(a) - a) / PACE_STEPS;
+        (n > 0 && n * 10 >= all * 6).then(|| sum / n as f64)
+    }
+
     /// The rider took steps from `from_ns` on: it's they who shook the phone since, not a train.
     pub fn on_steps(&mut self, from_ns: i64) {
         let from = self.steps.partition_point(|s| s.t_ns <= from_ns);
@@ -471,10 +490,11 @@ impl Strapdown {
         self.steps.push_back(step);
         let n = self.steps.len();
         if n >= STILL_STEPS {
-            let (still, pace) = still(self.steps.range(n - STILL_STEPS..));
+            let (still, moving) = still(self.steps.range(n - STILL_STEPS..));
             self.steps[n - 1].still = still;
             if (self.let_go + n).is_multiple_of(PACE_STEPS) {
-                self.steps[n - 1].pace = pace;
+                self.steps[n - 1].pace = moving.map(|m| m.0);
+                self.steps[n - 1].riding = moving.map(|m| m.1);
             }
             self.follow_stillness();
         }
@@ -900,6 +920,7 @@ impl Strapdown {
             shake: Shake::default(),
             still: 0.0,
             pace: None,
+            riding: None,
         });
         for (t_ns, sample) in samples {
             match sample {
@@ -1544,7 +1565,8 @@ impl Strapdown {
 /// Then the speed (m/s) of a train that shakes so, by a linear fit of the same to the smoothed speeds underground
 /// (`data/work/i64/vib3.py`), off by 5 m/s: little to say of a moment, but it doesn't drift as the IMU does.
 /// Scaled so that it's right on average at each speed, not pulled to the usual one.
-fn still<'a>(steps: impl Iterator<Item = &'a Step> + Clone) -> (f64, Option<f64>) {
+/// With it, how much likelier the rider is on a train than waiting for one (`data/work/i64/waitlean.py`).
+fn still<'a>(steps: impl Iterator<Item = &'a Step> + Clone) -> (f64, Option<(f64, f64)>) {
     if steps.clone().any(|s| s.gap) {
         return (0.0, None);
     }
@@ -1592,19 +1614,22 @@ fn still<'a>(steps: impl Iterator<Item = &'a Step> + Clone) -> (f64, Option<f64>
         log(gyro),
     ];
     let weigh = |w: [f64; 4]| (0..4).map(|i| w[i] * imu[i]).sum::<f64>();
-    let mut pace = None;
+    let mut moving = None;
     let ratio = if n > 12 && seconds.iter().all(|s| s.3 > 0.0) {
         changes[..n].sort_by(f64::total_cmp);
         let hpa = seconds.map(|s| s.2 / s.3);
         let range =
             hpa.into_iter().fold(f64::MIN, f64::max) - hpa.into_iter().fold(f64::MAX, f64::min);
         let (mag, air) = ((changes[n / 2] + 0.02).ln(), (range + 1e-3).ln());
-        pace = Some(weigh([-2.331, 4.491, -0.742, -1.097]) + 3.835 * mag + 3.109 * air + 12.925);
+        moving = Some((
+            weigh([-2.331, 4.491, -0.742, -1.097]) + 3.835 * mag + 3.109 * air + 12.925,
+            weigh([0.997, 2.03, -3.037, -0.86]) + 3.764 * mag + 1.686 * air - 0.458,
+        ));
         weigh([-1.592, -1.904, 0.722, 0.699]) - 1.578 * mag - 0.506 * air - 5.599
     } else {
         weigh([-1.819, -2.24, 0.682, 0.692]) - 7.86
     };
-    (ratio.clamp(-3.0, 6.0), pace)
+    (ratio.clamp(-3.0, 6.0), moving)
 }
 
 /// How surprising a standstill is in a state (chi-squared with three degrees of freedom).

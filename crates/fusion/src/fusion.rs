@@ -329,6 +329,10 @@ const STRAP_WAIT_MPS: (f64, f64) = (0.0, 1.5);
 /// A lurch that may have stopped the train shows it standing if it was going under this (m/s),
 /// until it's scored, this long (ns) after.
 const EASED: (f64, i64) = (4.5, 8_000_000_000);
+/// The rider is on a train, not waiting for one, once the last so many seconds average over so much
+/// (see [`Strapdown::riding`]).
+const RIDING_S: f64 = 20.0;
+const RIDING: f64 = 2.0;
 /// The most a train speeds up by (m/s^2).
 const TRAIN_ACCEL_MPS2: f64 = 1.4;
 /// The filter is sure of a speed this many of its sigmas over 0: it's some 4 times too sure of them.
@@ -821,6 +825,8 @@ pub struct Fusion {
     walked_in_ns: Option<i64>,
     /// Since when the rider has been waiting for a train (see [`Self::waited`]).
     waiting_ns: Option<i64>,
+    /// The last wait (since when) found over from how the phone shook, no departure felt, and from when.
+    rode_on: Option<(i64, i64)>,
     /// How far (m) the train came to a stop from the one before it, by their numbers in `train_stops`.
     stop_ways_m: HashMap<usize, (usize, f64)>,
     navigator: Navigator,
@@ -990,6 +996,7 @@ impl Fusion {
             stops_judged: 0,
             walked_in_ns: None,
             waiting_ns: None,
+            rode_on: None,
             stop_ways_m: Default::default(),
             navigator: Navigator::default(),
             last_own_solution_ns: None,
@@ -2193,6 +2200,10 @@ impl Fusion {
             None => self.boarding_since(self.walked_in_ns?, None, t, records),
         }
         .filter(|&(since, _)| self.context.in_subway && (t - since) as f64 * 1e-9 <= TRANSFER_MAX_S)
+        .map(|(since, boarded)| {
+            let rode = self.rode_on.filter(|r| r.0 == since).map(|r| (r.1, r.1));
+            (since, boarded.or(rode))
+        })
     }
 
     /// Whether the rider is on foot in the subway (see [`Self::on_foot`]), not on the next train yet.
@@ -2203,7 +2214,19 @@ impl Fusion {
 
     /// Once the rider is found to have left on a train, tells [`Self::strapdown`] they were on foot until then.
     fn waited(&mut self, t_ns: i64) {
-        let found = self.on_foot(t_ns, &self.records());
+        let mut found = self.on_foot(t_ns, &self.records());
+        // A departure the phone moved about in a hand hides: the live speed stayed at 0 for whole legs.
+        let from = t_ns - (RIDING_S * 1e9) as i64;
+        if let Some((since, boarded @ None)) = &mut found
+            && from > *since
+            && self
+                .strapdown
+                .riding(from, t_ns)
+                .is_some_and(|r| r > RIDING)
+        {
+            self.rode_on = Some((*since, from));
+            *boarded = Some((from, from));
+        }
         match found {
             Some((since, None)) => self.waiting_ns = Some(since),
             Some((_, Some((_, departed)))) => {
