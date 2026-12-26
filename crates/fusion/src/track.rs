@@ -886,15 +886,20 @@ pub fn blend(
     }
 }
 
-/// How far (as a ratio) the track may be from what a leg's speeds cover for them to be scaled to it.
-/// Off by more, it's the stop or the station that's wrong: the speeds are good to a few percent
+/// How far (as a ratio) the track may be from what a leg's speeds cover for them to be held to it,
+/// however sure they are.
+/// Off by more, it's mostly the stop or the station that's wrong: the speeds are good to a few percent
 /// (see [`crate::strapdown`]), and GNSS's over 49 legs covered 0.99 of the track (`data/work/i64`).
 const HOLD_RATIO: (f64, f64) = (0.85, 1.18);
 
-/// Holds the smoothed `speeds` over each of the [`legs`] to its track's length: scaled to cover it
-/// (speed and acceleration, as [`crate::fusion`]'s gap bound does), at most to the subway's top speed;
-/// spread evenly over the leg if they cover nothing. Underground they cover a median 0.46 of the track
-/// (`crates/cli/examples/legs.rs`, 90 legs on 15 rides; a tenth under 0.14).
+/// Or how many times the distance their sigmas add up to: long legs the speeds sagged over.
+/// With GNSS hidden on 69 legs above ground, the 3 further off than [`HOLD_RATIO`] but within this were
+/// 10.5 mph from the satellites' speed, and 7.4 held; at 3 of the 6 past it, the station was wrong, not the speed.
+const HOLD_SIGMAS: f64 = 6.0;
+
+/// Holds the smoothed `speeds` over each of the [`legs`] to its track's length: what's missing is added
+/// in proportion to each speed's sigma, most where they are least sure, at most to the subway's top speed;
+/// spread evenly over the leg if they cover nothing. The accelerations are the caller's to find again.
 /// Only legs the speeds cover whole: live, the smoothing window can start partway through one.
 pub fn hold_to_track(speeds: &mut [SmoothedSpeed], legs: &[Leg]) {
     let (Some(first), Some(last)) = (speeds.first(), speeds.last()) else {
@@ -908,16 +913,21 @@ pub fn hold_to_track(speeds: &mut [SmoothedSpeed], legs: &[Leg]) {
         }
         let length = leg.track.length_m();
         let total = covered_m(speeds, from, to);
-        if total > 0.0 && !(HOLD_RATIO.0..=HOLD_RATIO.1).contains(&(length / total)) {
+        let unsure = integral(speeds, from, to, |s| s.sigma_mps);
+        let missing = length - total;
+        if total > 0.0
+            && !(HOLD_RATIO.0..=HOLD_RATIO.1).contains(&(length / total))
+            && missing.abs() > HOLD_SIGMAS * unsure
+        {
             continue;
         }
         let lo = speeds.partition_point(|s| s.elapsed_realtime_ns < from);
         let hi = speeds.partition_point(|s| s.elapsed_realtime_ns <= to);
         for s in &mut speeds[lo..hi] {
-            if total > 0.0 {
-                let k = length / total;
-                s.speed_mps *= k;
-                s.accel_mps2 *= k;
+            if total > 0.0 && unsure > 0.0 {
+                s.speed_mps = (s.speed_mps + missing / unsure * s.sigma_mps).max(0.0);
+            } else if total > 0.0 {
+                s.speed_mps *= length / total;
             } else {
                 s.speed_mps = length / ((to - from) as f64 * 1e-9);
             }
@@ -926,15 +936,25 @@ pub fn hold_to_track(speeds: &mut [SmoothedSpeed], legs: &[Leg]) {
     }
 }
 
-/// The distance (m) the smoothed `speeds` cover from `from` to `to`, by the trapezoid rule.
+/// The distance (m) the smoothed `speeds` cover from `from` to `to`.
 pub fn covered_m(speeds: &[SmoothedSpeed], from: i64, to: i64) -> f64 {
+    integral(speeds, from, to, |s| s.speed_mps)
+}
+
+/// `of` each of the smoothed `speeds` from `from` to `to`, summed over the time by the trapezoid rule.
+fn integral(
+    speeds: &[SmoothedSpeed],
+    from: i64,
+    to: i64,
+    of: impl Fn(&SmoothedSpeed) -> f64,
+) -> f64 {
     let lo = speeds.partition_point(|s| s.elapsed_realtime_ns < from);
     let hi = speeds.partition_point(|s| s.elapsed_realtime_ns <= to);
     speeds[lo..hi]
         .windows(2)
         .map(|w| {
             let dt = (w[1].elapsed_realtime_ns - w[0].elapsed_realtime_ns) as f64 * 1e-9;
-            (w[0].speed_mps + w[1].speed_mps) / 2.0 * dt
+            (of(&w[0]) + of(&w[1])) / 2.0 * dt
         })
         .sum()
 }
