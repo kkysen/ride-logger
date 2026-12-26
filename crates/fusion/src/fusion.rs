@@ -156,6 +156,9 @@ const FADE_AFTER_CLOSE_S: (f64, f64) = (-0.5, 8.0);
 const FADE_MIN_S: f64 = 7.0;
 /// But not if the smoothed speed shows the train standing from and until this long (s) after it.
 const FADE_STOOD_S: (f64, f64) = (10.0, 25.0);
+/// Under this (m/s), looser than [`STOOD_MPS`], as the filter isn't told of a stop there and drifts some:
+/// York St read up to 0.8 (Thu Oct 22, 6:18 pm). Over 75 rides, every pull that did fade read over 2.2 by then.
+const FADE_STOOD_MPS: f64 = 1.5;
 /// A likely stop whose lurch comes within this (s) after a departure found live is the departure's pull ending
 /// (motoring cut off, then cruising), not a stop: it doesn't hold the live speed at 0. Over the 37 sessions with
 /// legs, 16 of the 31 legs held under half their length by a likely stop were held by a lurch 6 to 20 s after
@@ -3299,7 +3302,7 @@ impl Fusion {
         let stand = &speeds[after(FADE_STOOD_S.0)..after(FADE_STOOD_S.1)];
         if departure_fade(&stop, &self.door_cycles)
             && !stand.is_empty()
-            && stand.iter().all(|v| v.speed_mps < STOOD_MPS)
+            && stand.iter().all(|v| v.speed_mps < FADE_STOOD_MPS)
         {
             // Nor is it a pull fading if the train then stood.
             self.train_stops[k].0.braking_since_ns = stop.t_ns;
