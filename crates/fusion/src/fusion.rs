@@ -597,6 +597,8 @@ fn step_estimator(
 /// Android's location names a station when it's this sure (m) and the station is within this (m), or its accuracy.
 const NETWORK_FIX_M: f64 = 150.0;
 const NETWORK_STATION_M: f64 = 100.0;
+/// For so long (s) after a station was named, the next shares a line with it: a change of trains takes longer.
+const REACHED_ON_S: f64 = 300.0;
 /// Faster than this (m/s), not walking and not in the subway, is some other vehicle.
 const VEHICLE_MPS: f64 = 4.0;
 /// Staying put: fixes this good (m), all within this of the first (m), and none moving this fast (m/s).
@@ -948,6 +950,8 @@ pub struct Fusion {
     cells: Vec<(i64, Option<i64>)>,
     /// The station nearest Android's own latest location, if close and sure enough, and when.
     network_station: Option<(i64, &'static Station)>,
+    /// When it last named one out of reach (see [`Self::in_reach`]).
+    out_of_reach_ns: Option<i64>,
     /// Each station the cell or Android's location named, first and last when, in turn: where the rider was
     /// when (see [`Fusion::boarding`]).
     station_history: Vec<(i64, i64, &'static Station)>,
@@ -1073,6 +1077,7 @@ impl Fusion {
             cell: None,
             cells: Vec::new(),
             network_station: None,
+            out_of_reach_ns: None,
             station_history: Vec::new(),
             last_stop: None,
             stay: None,
@@ -1655,6 +1660,27 @@ impl Fusion {
                     .filter(|&(at, _)| recent(at))
                     .and_then(|(_, c)| stations::of_cell(c))
             })
+    }
+
+    /// Whether a station Android's location names at `t` can be the rider's: one a train goes to from the last
+    /// station named, within [`REACHED_ON_S`] of it, or of the last one out of reach, up to [`TRANSFER_MAX_S`].
+    /// Its database places some access points kilometers off: under Eastern Pkwy it named Wilson Av on the L,
+    /// then Chauncey St on the J, 27 to 76 m sure (`20261116-145702`, 3:35 pm).
+    fn in_reach(&self, t: i64, station: &Station) -> bool {
+        let Some(&(_, last, from)) = self.station_history.last() else {
+            return true;
+        };
+        let since_s = |at: i64| (t - at) as f64 * 1e-9;
+        let recent = since_s(last) <= REACHED_ON_S
+            || since_s(last) <= TRANSFER_MAX_S
+                && self
+                    .out_of_reach_ns
+                    .is_some_and(|at| at > last && since_s(at) <= REACHED_ON_S);
+        !self.context.in_subway
+            || !recent
+            || stations::complex_lines(from)
+                .iter()
+                .any(|l| stations::serves(station, l))
     }
 
     fn note_station(&mut self, t: i64) {
@@ -2601,7 +2627,14 @@ impl Fusion {
         if let Pending::NetworkFix(lat, lon, accuracy) = input {
             self.network_station = stations::nearest(lat, lon)
                 .filter(|&(_, d)| accuracy <= NETWORK_FIX_M && d <= NETWORK_STATION_M.max(accuracy))
-                .map(|(s, _)| (t_ns, s));
+                .map(|(s, _)| (t_ns, s))
+                .filter(|(_, s)| {
+                    let reached = self.in_reach(t_ns, s);
+                    if !reached {
+                        self.out_of_reach_ns = Some(t_ns);
+                    }
+                    reached
+                });
             self.note_station(t_ns);
             self.anchor_by_radio(t_ns);
             return;
