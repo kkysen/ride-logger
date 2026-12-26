@@ -2071,6 +2071,11 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
       telling what's left from Android's bias or its changes (0.76 to 0.73 degrees on rides left out of the fit);
       a better first bias and a sigma per axis (no change); a slower bias walk, 1 to 5e-6 for 8e-6
       (live legs over 5 mph off 30% to 23%, but all of it in one half of the rides, the other slightly worse: `halves.py`).
+      Tried and dropped (2026-12-26): matching the turns felt to the track's curves on the map (`data/work/i64/curvefit.py`, `curvesim.py`).
+      They agree, to about 50 m along the track on legs that turn over 45 degrees, but only 37% of 466 legs turn over 20.
+      Simulated live with the next station known, the most it could help: mean error 6.0 to 5.5 mph from 45 to 90 s after a departure, and 9.4 to 8.5 after that,
+      nearly all of the latter from keeping the train short of the next station, not from the turns.
+      On the legs that turn over 45 degrees alone, 7.1 to 5.7 and 9.6 to 7.5.
     - Departures missing or late: the pull went unfelt, or a later one was taken. Done: the smoothed speed dates them.
       "Train started" taps with no departure 48 to 30 of 412 (74 before the doubled stops went), legs with both ends 462 to 488.
       Then to 26 (2026-12-26), with closings heard after the train left no longer hiding when it did; most of those left are the rider having left that train.
