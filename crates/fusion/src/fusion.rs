@@ -3536,7 +3536,7 @@ impl Fusion {
         let n = (0..tail.len())
             .take_while(|&k| {
                 tail.get(k + 1)
-                    .is_some_and(|next| next.stopped_ns < now - lag)
+                    .is_some_and(|next| next.stopped_ns < now.saturating_sub(lag))
             })
             .count();
         if n > 0 {
