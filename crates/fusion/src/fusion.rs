@@ -348,6 +348,8 @@ const RIDING: f64 = 2.0;
 const RIDING_STILL_S: f64 = 10.0;
 /// Waiting for a train, this many step windows in a row with steps are a walk, not the phone moved about in a hand.
 const WAIT_WALK_WINDOWS: usize = 3;
+/// Walk offs found within this (s) of each other are the same wait: the time found shifts as more is known.
+const SAME_WAIT_S: f64 = 24.0;
 /// The most a train speeds up by (m/s^2).
 const TRAIN_ACCEL_MPS2: f64 = 1.4;
 /// The filter is sure of a speed this many of its sigmas over 0: it's some 4 times too sure of them.
@@ -850,6 +852,8 @@ pub struct Fusion {
     walked_in_ns: Option<i64>,
     /// Since when the rider has been waiting for a train (see [`Self::waited`]).
     waiting_ns: Option<i64>,
+    /// The latest such time [`Self::waited`] told the filter of.
+    waited_ns: Option<i64>,
     /// The last wait (since when) found over from how the phone shook, no departure felt, and from when.
     rode_on: Option<(i64, i64)>,
     /// How far (m) the train came to a stop from the one before it, by their numbers in `train_stops`.
@@ -1024,6 +1028,7 @@ impl Fusion {
             stops_judged: 0,
             walked_in_ns: None,
             waiting_ns: None,
+            waited_ns: None,
             rode_on: None,
             stop_ways_m: Default::default(),
             navigator: Navigator::default(),
@@ -2311,8 +2316,14 @@ impl Fusion {
         }
         match found {
             Some((since, None)) => self.waiting_ns = Some(since),
-            Some((_, Some((_, departed)))) => {
-                if let Some(since) = self.waiting_ns.take() {
+            Some((left, Some((_, departed)))) => {
+                // Or a walk off found only once the next train had left (96 St, Thu Oct 29, 11:37 am).
+                let since = self.waiting_ns.take().unwrap_or(left);
+                if self
+                    .waited_ns
+                    .is_none_or(|w| left > w + (SAME_WAIT_S * 1e9) as i64)
+                {
+                    self.waited_ns = Some(left);
                     // Any departure felt may be the rider's, though they walked about it.
                     let lag = (RECORDS_SETTLE_S * 1e9) as i64;
                     let departed = recent(&self.departures, |&d| d, since, lag)
