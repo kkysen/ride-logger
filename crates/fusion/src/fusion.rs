@@ -195,6 +195,10 @@ const DOORS_DWELL_S: f64 = 17.0;
 /// [`RECORD_MAX_DWELL_S`] after the walk off began, [`ALIGHT_AFTER_STOP_S`] after the stop.
 const MISSED_STOP_DISORDER_S: f64 = RECORD_MAX_DWELL_S + ALIGHT_AFTER_STOP_S + 60.0;
 pub const MISSED_STOP_SCORE: f64 = 0.0;
+/// A lurch this near (s) a stop guessed from the rider walking off, the doors, or the stillness is that stop:
+/// the guess can come before [`train_stops::SEP_S`] has decided on the lurch, and both were kept, so a stop was
+/// listed twice (Chauncey St, `20261116-135314`, 2:29 pm; 49 times over 75 rides, with those moved).
+const GUESS_NEAR_S: f64 = 30.0;
 
 /// One stop of the train, for later analyses: dwell, and the doors' times. A stop with no door cycle is a
 /// tunnel stop, or one whose doors weren't heard.
@@ -3503,6 +3507,24 @@ impl Fusion {
         }
     }
 
+    /// The number of the stop put near `t`, with no departure between: guessed without a lurch within
+    /// [`GUESS_NEAR_S`], or moved to within [`STOOD_NEAR_S`] (see [`Self::stops_ridden_through`]; lurches of their
+    /// own are never as near, see [`train_stops::SEP_S`]).
+    fn stop_put_near(&self, t: i64) -> Option<usize> {
+        let near = (GUESS_NEAR_S * 1e9) as i64;
+        let moved = (STOOD_NEAR_S * 1e9) as i64;
+        let lag = (RECORDS_SETTLE_S * 1e9) as i64;
+        let from = recent_index(&self.train_stops, |x| x.0.t_ns, t - near, lag);
+        (from..self.train_stops.len()).rev().find(|&k| {
+            let s = &self.train_stops[k].0;
+            let (a, b) = (s.t_ns.min(t), s.t_ns.max(t));
+            let i = self.departures.partition_point(|&d| d <= a);
+            let guessed = s.score == MISSED_STOP_SCORE;
+            (b - a <= if guessed { near } else { moved })
+                && self.departures.get(i).is_none_or(|&d| d >= b)
+        })
+    }
+
     /// The train's stopping lurch, found at `t_ns` ([`train_stops::SEP_S`] and a bit after it): in the subway,
     /// the train stood from the braking's collapse through the seconds that showed it still.
     fn on_train_stop(&mut self, t_ns: i64, mut stop: train_stops::Stop) {
@@ -3524,7 +3546,16 @@ impl Fusion {
             })
             .or_else(|| self.cell.and_then(|(_, c)| stations::of_cell(c)))
             .map(|s| stations::on_lines(s, &self.riding_lines(stop.t_ns)));
-        self.train_stops.push((stop, station, in_subway));
+        // A stop put near it while this lurch was still being decided was this one, dated less well;
+        // but it stays if this lurch may be none (see `stop_records`).
+        match self.stop_put_near(stop.t_ns) {
+            Some(_) if stop.moving || stop.on_curve() => {}
+            Some(k) => {
+                let named = self.train_stops[k].1;
+                self.train_stops[k] = (stop, station.or(named), in_subway);
+            }
+            None => self.train_stops.push((stop, station, in_subway)),
+        }
         if USE_STOPPING_LURCH && in_subway && !self.departure_fade(&stop) {
             self.unconfirmed_stops.push(stop);
             // What came while the stop was being decided: door cycles (by closing) and departures are in time
@@ -6021,6 +6052,18 @@ mod tests {
         assert_eq!(r.len(), 2);
         assert_eq!(r[0].departed_ns, Some(151 * S));
         assert_eq!(r[0].dwell_s(), Some(51.0));
+    }
+
+    #[test]
+    fn a_stop_put_near_a_lurch_is_that_lurchs() {
+        let mut f = Fusion::whole_ride();
+        f.train_stops.push(stop(100));
+        assert_eq!(f.stop_put_near(105 * S), Some(0));
+        assert_eq!(f.stop_put_near(120 * S), None);
+        f.train_stops[0].0.score = MISSED_STOP_SCORE;
+        assert_eq!(f.stop_put_near(120 * S), Some(0));
+        f.departures.push(110 * S);
+        assert_eq!(f.stop_put_near(120 * S), None);
     }
 
     #[test]
