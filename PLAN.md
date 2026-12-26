@@ -2006,7 +2006,17 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
       Within 6 s of the tap, still over 2 mph 40% (from 75%), over 10 mph 27%.
     - Tried and dropped: telling the filter of the wait as soon as the departure is felt (live 90th percentile 12.2 to 13.9:
       an early false one used it up); the speed from shaking as a sign of riding (a hand shakes as much as a train).
-    - Cost: replays take as long as 0.1.29's on two rides, 10% longer on the longest (Tue Oct 27, 10:04 pm), measured before `ece41ab`.
+    - Where the live error is now, with GNSS hidden: small for 45 s after a departure (90th percentile 6.5 mph), then it drifts (19 mph after 1:30);
+      in the last 10 s before a stop it reads 6 mph high on average.
+      Tried and dropped (2026-12-26): holding the speed to what still lets the train stop at the next station.
+      That station was right at 330 of 392 departures where one was known, but it helped by 1% (seconds over 10 mph off 6384 to 6319);
+      held whether or not the train braked, it was worse (6875). Kept in `data/work/i64/strapdown.ahead.rs`.
+      Tried and dropped: speed from the train's sound. On rides it wasn't fitted to, sound and shaking together are 7.3 mph off (rms),
+      shaking alone 8.3, sound alone 8.6: too little for the bigger model.
+    - Departures missing or late: the pull went unfelt, or a later one was taken. Done: the smoothed speed dates them.
+      "Train started" taps with no departure 48 to 30 of 412 (74 before the doubled stops went), legs with both ends 462 to 488.
+    - Cost: replays take as long as 0.1.29's on two rides, 10% longer on the longest (Tue Oct 27, 10:04 pm), measured before `ece41ab`;
+      after it, 12 to 13% longer on both rides timed (28.3 to 32.1 s, 78.3 to 87.8 s).
     - The filter is about 4 times too sure of its speed, so its sigmas aren't to be trusted yet.
     Tools, all scratch in `data/work/i64/`: `both.sh` (scores), `tapscore.py`, `ev2.py`, `stillfit3.py`, `cost.sh`, `gap.sh`.
 
