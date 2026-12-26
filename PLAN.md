@@ -1981,6 +1981,16 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
       Live 90th percentile 12.2 to 10.4 mph, live legs within 0.9 to 1.1 of the track 43% to 47%;
       at 53 mph or more for 0:48 h, from 1:50 h; doors closed over 40 mph 18 to 6 of 524. With GNSS, stops as good or better (475 of 518).
       Walking no longer reads as a train's shaking, and corrects a drifted filter (`75abfd0`).
+    - The live speed at 0 while the train ran. Done for most:
+      a missed departure left the rider "waiting" for whole legs, now ended by how the phone shakes (`1d0fe7f`, Mon Nov 9, 8:34 pm);
+      and steady running at 35 to 45 mph was taken for standing, now weighed by how still the phone was (`25240e4`).
+      At 0 while over 10 mph: 57 to 16 min over 75 rides (leaving out Thu Oct 22, 12:29 am, whose gap from `skip_still` isn't real).
+      Off by over 10 mph: 5:33 to 4:15 h. Live median error now 1.76 mph, 90th percentile 10.0.
+      Left: Sat Nov 14, 7:01 pm at 33 min (the change to the D), Tue Nov 3, 6:01 pm at 3 min, and 20 to 60 s at a dozen departures.
+    - The live speed just after a stop. Better (`6344a13`): 0 shows 3 s sooner where the train was under 10 mph.
+      Within 6 s of the tap, still over 2 mph 40% (from 75%), over 10 mph 27%.
+    - Tried and dropped: telling the filter of the wait as soon as the departure is felt (live 90th percentile 12.2 to 13.9:
+      an early false one used it up); the speed from shaking as a sign of riding (a hand shakes as much as a train).
     - Cost: replays take as long as 0.1.29's on two rides, 10% longer on the longest (Tue Oct 27, 10:04 pm), measured before `ece41ab`.
     - The filter is about 4 times too sure of its speed, so its sigmas aren't to be trusted yet.
     Tools, all scratch in `data/work/i64/`: `both.sh` (scores), `tapscore.py`, `ev2.py`, `stillfit3.py`, `cost.sh`, `gap.sh`.
