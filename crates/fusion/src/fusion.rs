@@ -2669,6 +2669,9 @@ impl Fusion {
             self.stops_by_stillness(t_ns);
             self.stops_ridden_through(t_ns);
             self.confirm_by_walking_off(t_ns);
+            if gait.is_some() {
+                self.strapdown.on_steps(t_ns - (WALK_WINDOW_S * 1e9) as i64);
+            }
             if walking {
                 let running = gait == Some(Gait::Running);
                 self.estimator.on_walking(t_ns, running);
