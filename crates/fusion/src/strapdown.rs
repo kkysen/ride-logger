@@ -520,6 +520,25 @@ impl Strapdown {
         });
     }
 
+    /// [`Self::on_likely_speed`] at each of some times, in order, running the filter on again only once.
+    pub fn on_likely_speeds(&mut self, times: &[i64], mps: f64, sigma: f64) {
+        for &t_ns in times {
+            let at = self.speeds.partition_point(|s| s.t_ns <= t_ns);
+            self.speeds.insert(
+                at,
+                Speed {
+                    t_ns,
+                    mps,
+                    sigma,
+                    sure: false,
+                },
+            );
+        }
+        if let Some(&first) = times.first() {
+            self.rerun(first);
+        }
+    }
+
     fn measured(&mut self, speed: Speed) {
         let at = self.speeds.partition_point(|s| s.t_ns <= speed.t_ns);
         self.speeds.insert(at, speed);
@@ -1781,6 +1800,34 @@ mod tests {
             "{}",
             train.mph()
         );
+    }
+
+    #[test]
+    fn a_wait_on_foot_ends_the_drift() {
+        // Two minutes on a platform with the phone in hand, the IMU a little off, then a train for 12 s.
+        let run = |told: bool| {
+            let mut train = Train::new();
+            train.run(20, 0.0, 0.003);
+            // A step onto the platform: the stand is over.
+            train.run(1, 1.0, 1.0);
+            train.run(1, -1.0, 1.0);
+            let mut times = Vec::new();
+            for _ in 0..30 {
+                train.run(4, 0.15, 1.0);
+                times.push(train.t_ns());
+            }
+            if told {
+                train.f.on_likely_speeds(&times, 0.0, 1.5);
+            }
+            let waited = train.mph();
+            train.run(12, 1.0, 0.3);
+            (waited, train.mph() - waited)
+        };
+        let ((drifted, untold), (waited, gained)) = (run(false), run(true));
+        assert!(drifted > 10.0, "{drifted}");
+        assert!(waited < 0.7 * drifted, "{waited} of {drifted}");
+        // The train's own leaving isn't held back by it.
+        assert!(gained > 0.9 * untold, "{gained} of {untold}");
     }
 
     #[test]

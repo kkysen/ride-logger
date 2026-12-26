@@ -323,6 +323,11 @@ const STRAP_EVERY_NS: i64 = 15_000_000_000;
 /// Out of the subway, how well (m/s) the strapdown filter must know a speed for it to be used without GNSS.
 const STRAP_ELSEWHERE_MPS: f64 = 2.5;
 const STRAP_KEEP_NS: i64 = 900_000_000_000;
+/// The rider's speed and spread (m/s) waiting for a train, each step window: otherwise the filter drifted to the 55 mph cap in a few minutes
+/// on a platform, and the next train left at that (Mon Nov 16, 2:57 pm, at 3:01:52 pm).
+const STRAP_WAIT_MPS: (f64, f64) = (0.0, 1.5);
+/// The filter is sure of a speed this many of its sigmas over 0: it's some 4 times too sure of them.
+const SURELY_SIGMAS: f64 = 10.0;
 /// A recorded stop's stand (s): from this after its lurch to this before its departure; with neither
 /// a departure nor doors, or the rider walking off, this long; and on a platform, at most this long before the end.
 const STRAP_SETTLED_S: f64 = 1.0;
@@ -807,6 +812,10 @@ pub struct Fusion {
     next_strapped_ns: std::cell::Cell<i64>,
     /// How many of `train_stops` were judged (see [`Self::stops_ridden_through`]).
     stops_judged: usize,
+    /// When the rider first walked, if before any train was felt leaving (see [`Self::between_trains`]).
+    walked_in_ns: Option<i64>,
+    /// Since when the rider has been waiting for a train (see [`Self::waited`]).
+    waiting_ns: Option<i64>,
     /// How far (m) the train came to a stop from the one before it, by their numbers in `train_stops`.
     stop_ways_m: HashMap<usize, (usize, f64)>,
     navigator: Navigator,
@@ -972,6 +981,8 @@ impl Fusion {
             strapped_stale: false,
             next_strapped_ns: Default::default(),
             stops_judged: 0,
+            walked_in_ns: None,
+            waiting_ns: None,
             stop_ways_m: Default::default(),
             navigator: Navigator::default(),
             last_own_solution_ns: None,
@@ -2164,7 +2175,81 @@ impl Fusion {
     /// departures are missed, it's heard just as the rider boards, from the platform.
     fn boarding(&self, t: i64, records: &Records) -> Option<(i64, Option<(i64, i64)>)> {
         let left = records.last_left()?;
-        let alighted = left.alighted_ns?;
+        self.boarding_since(left.alighted_ns?, left.car_before, t, records)
+    }
+
+    /// [`Self::boarding`], or since the rider walked in at the ride's start, if they haven't left a train yet.
+    fn on_foot(&self, t: i64, records: &Records) -> Option<(i64, Option<(i64, i64)>)> {
+        match records.last_left() {
+            Some(_) => self.boarding(t, records),
+            None => self.boarding_since(self.walked_in_ns?, None, t, records),
+        }
+        .filter(|&(since, _)| self.context.in_subway && (t - since) as f64 * 1e-9 <= TRANSFER_MAX_S)
+    }
+
+    /// Whether the rider is on foot in the subway (see [`Self::on_foot`]), not on the next train yet.
+    fn between_trains(&self, t: i64, records: &Records) -> bool {
+        self.on_foot(t, records)
+            .is_some_and(|(_, boarded)| boarded.is_none())
+    }
+
+    /// Once the rider is found to have left on a train, tells [`Self::strapdown`] they were on foot until then.
+    fn waited(&mut self, t_ns: i64) {
+        let found = self.on_foot(t_ns, &self.records());
+        match found {
+            Some((since, None)) => self.waiting_ns = Some(since),
+            Some((_, Some((_, departed)))) => {
+                if let Some(since) = self.waiting_ns.take() {
+                    // Any departure felt may be the rider's, though they walked about it.
+                    let lag = (RECORDS_SETTLE_S * 1e9) as i64;
+                    let departed = recent(&self.departures, |&d| d, since, lag)
+                        .iter()
+                        .copied()
+                        .filter(|&d| d > since)
+                        .fold(departed, i64::min);
+                    // Nor were they on foot from when they surely moved like a train, the departure not felt.
+                    // But walking shakes gravity off by some degrees, which soon looks like that too.
+                    let stepped = |t: i64| {
+                        let near = (WALK_WINDOW_S * 2.0 * 1e9) as i64;
+                        let i = self.step_windows.partition_point(|&(at, _)| at <= t - near);
+                        self.step_windows[i..]
+                            .iter()
+                            .take_while(|&&(at, _)| at <= t + near)
+                            .any(|&(_, steps)| steps)
+                    };
+                    let departed = self
+                        .strapdown
+                        .smoothed_lately(&self.stands(since))
+                        .iter()
+                        .filter(|v| v.t_ns > since)
+                        .find(|v| {
+                            v.speed_mps > RUN_MAX_MPS.max(SURELY_SIGMAS * v.sigma_mps)
+                                && !stepped(v.t_ns)
+                        })
+                        .map_or(departed, |v| departed.min(v.t_ns));
+                    let from = self.step_windows.partition_point(|&(t, _)| t <= since);
+                    let times: Vec<i64> = self.step_windows[from..]
+                        .iter()
+                        .map(|&(t, _)| t)
+                        .take_while(|&t| t < departed)
+                        .collect();
+                    self.strapdown
+                        .on_likely_speeds(&times, STRAP_WAIT_MPS.0, STRAP_WAIT_MPS.1);
+                    self.strapped_stale = true;
+                }
+            }
+            None => self.waiting_ns = None,
+        }
+    }
+
+    /// [`Self::boarding`], having walked off the train, whose car was `car_before`, at `alighted`.
+    fn boarding_since(
+        &self,
+        alighted: i64,
+        car_before: Option<u16>,
+        t: i64,
+        records: &Records,
+    ) -> Option<(i64, Option<(i64, i64)>)> {
         let s_ns = |s: f64| (s * 1e9) as i64;
         let still = |d: i64| {
             let from = self
@@ -2199,7 +2284,7 @@ impl Fusion {
             .car_since
             .filter(|&(c, since)| {
                 self.cars.current_at(t) == Some(c)
-                    && left.car_before != Some(c)
+                    && car_before != Some(c)
                     && since > alighted
                     && (t - since) as f64 * 1e-9 >= TRANSFER_CAR_S
             })
@@ -2555,6 +2640,13 @@ impl Fusion {
         {
             let gait = self.walking.last_gait().and_then(|(_, g)| g);
             self.step_windows.push((t_ns, gait.is_some()));
+            let last = &self.step_windows[self.step_windows.len().saturating_sub(ALIGHT_OF)..];
+            if self.walked_in_ns.is_none()
+                && self.departures.is_empty()
+                && last.iter().filter(|x| x.1).count() >= ALIGHT_WINDOWS
+            {
+                self.walked_in_ns = last.first().map(|x| x.0);
+            }
             // A stop missed at the end of a ride, with no departure after it to find it from: found from the walk
             // off itself (`20261022-181802`, 6:34 pm).
             if self.context.in_subway
@@ -2582,6 +2674,7 @@ impl Fusion {
                 self.strapdown
                     .on_likely_speed(t_ns, STRAP_WALK_MPS.0, STRAP_WALK_MPS.1);
             }
+            self.waited(t_ns);
         }
         let stop_events = match &input {
             Pending::Accel(a) => self.stop_detector.on_accel(t_ns, *a),
@@ -3670,8 +3763,7 @@ impl Fusion {
         // [`crate::walking::IN_A_ROW`] windows. So the walking pace shows, at most: walking off at 8:41 pm on
         // `20261026-200816` showed the IMU's 55 mph, and at 5:33 pm on `20261027-172356` the old 3 m/s cap, 6.7 mph.
         let pace = self.pace_now();
-        if !self.estimator.gnss_recent(now_ns) && self.transfer_s(now_ns, &self.records()).is_some()
-        {
+        if !self.estimator.gnss_recent(now_ns) && self.between_trains(now_ns, &self.records()) {
             e.speed_mps = pace.map_or(0.0, |p| e.speed_mps.min(p));
             e.accel_mps2 = 0.0;
             e.stopped = pace.is_none();
