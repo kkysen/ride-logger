@@ -344,6 +344,8 @@ const EASED: (f64, i64) = (4.5, 8_000_000_000);
 /// (see [`Strapdown::riding`]).
 const RIDING_S: f64 = 20.0;
 const RIDING: f64 = 2.0;
+/// With no steps for this long (s).
+const RIDING_STILL_S: f64 = 10.0;
 /// The most a train speeds up by (m/s^2).
 const TRAIN_ACCEL_MPS2: f64 = 1.4;
 /// The filter is sure of a speed this many of its sigmas over 0: it's some 4 times too sure of them.
@@ -1249,6 +1251,8 @@ impl Fusion {
         let boarding = self
             .boarding(t, records)
             .and_then(|(_, b)| b)
+            // Found by the ride alone, when the train stood there isn't known (see [`Self::or_rode_on`]).
+            .filter(|(stopped, departed)| stopped < departed)
             .and_then(|(stopped, departed)| {
                 Some(trips::RiderStop {
                     stopped_ns: stopped,
@@ -2255,19 +2259,24 @@ impl Fusion {
     fn boarding(&self, t: i64, records: &Records) -> Option<(i64, Option<(i64, i64)>)> {
         let left = records.last_left()?;
         self.boarding_since(left.alighted_ns?, left.car_before, t, records)
+            .map(|b| self.or_rode_on(b))
+    }
+
+    /// A boarding, or when the rider surely rode on after walking off, no departure found (see [`Self::waited`]).
+    fn or_rode_on(&self, (since, boarded): (i64, Option<(i64, i64)>)) -> (i64, Option<(i64, i64)>) {
+        let rode = self.rode_on.filter(|r| r.0 == since).map(|r| (r.1, r.1));
+        (since, boarded.or(rode))
     }
 
     /// [`Self::boarding`], or since the rider walked in at the ride's start, if they haven't left a train yet.
     fn on_foot(&self, t: i64, records: &Records) -> Option<(i64, Option<(i64, i64)>)> {
         match records.last_left() {
             Some(_) => self.boarding(t, records),
-            None => self.boarding_since(self.walked_in_ns?, None, t, records),
+            None => self
+                .boarding_since(self.walked_in_ns?, None, t, records)
+                .map(|b| self.or_rode_on(b)),
         }
         .filter(|&(since, _)| self.context.in_subway && (t - since) as f64 * 1e-9 <= TRANSFER_MAX_S)
-        .map(|(since, boarded)| {
-            let rode = self.rode_on.filter(|r| r.0 == since).map(|r| (r.1, r.1));
-            (since, boarded.or(rode))
-        })
     }
 
     /// Whether the rider is on foot in the subway (see [`Self::on_foot`]), not on the next train yet.
@@ -2283,6 +2292,13 @@ impl Fusion {
         let from = t_ns - (RIDING_S * 1e9) as i64;
         if let Some((since, boarded @ None)) = &mut found
             && from > *since
+            // Pacing the platform shakes gravity off, which looks like riding too (Mon Nov 16, 1:53 pm).
+            && !self
+                .step_windows
+                .iter()
+                .rev()
+                .take_while(|&&(at, _)| at > t_ns - (RIDING_STILL_S * 1e9) as i64)
+                .any(|&(_, steps)| steps)
             && self
                 .strapdown
                 .riding(from, t_ns)
