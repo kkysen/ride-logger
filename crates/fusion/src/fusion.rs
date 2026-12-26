@@ -323,6 +323,8 @@ const STILL_CLEAR_S: f64 = 25.0;
 const STILL_UNWALKED_S: f64 = 30.0;
 /// How fast (m/s) the train must have gone since the stop before it.
 const STILL_RODE_MPS: f64 = 6.0;
+/// Or by the smoothed speed, when sure of it: a train crawls between some stops.
+const STILL_RODE_SURELY_MPS: f64 = 3.5;
 
 /// The strapdown filter (see [`crate::strapdown`]): GNSS speeds' least sigma (m/s; they lag the train by up to
 /// a second), walking's speed and spread, how near (s) a GNSS measurement must be for the speed to be GNSS's,
@@ -3278,7 +3280,21 @@ impl Fusion {
                 ..steps.partition_point(|&(t, _)| t <= from + s_ns(WALK_WINDOW_S))]
                 .iter()
                 .any(|&(_, steps)| steps);
-            if !self.in_subway_at(from) || found || !fast || walked {
+            if !self.in_subway_at(from) || found || walked {
+                continue;
+            }
+            // The live speed can miss a whole leg; by now the smoothed one shows it.
+            let rode = fast
+                || self
+                    .strapdown
+                    .smoothed_lately(&self.stands(before))
+                    .iter()
+                    .any(|v| {
+                        v.t_ns > before
+                            && v.t_ns < from
+                            && v.speed_mps > STILL_RODE_SURELY_MPS.max(SURELY_SIGMAS * v.sigma_mps)
+                    });
+            if !rode {
                 continue;
             }
             let station = self
