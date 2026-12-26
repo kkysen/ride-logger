@@ -1477,6 +1477,9 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
       the live speed on, the braking as short), nor from item 7's holds (Lorimer's has no start before the station).
     - A closing heard at speed: Joralemon (1:41:51 pm, 39 mph, cell 29950588 in the tube), before West Farms Sq
       (10:35:43 pm, 17 mph). Open: the door detector's false cycles.
+    Mostly done (2026-12-26, `353f577`): what tells them apart is the phone itself (item 64): shaking on as on a moving train after the lurch,
+    it's a stop only with a closing heard or the rider walking off. Over 75 rides, untapped stops with no doors at over 3 mph: 39 to 15.
+    Gone: before Canal St, after Borough Hall, and Sun Nov 8, 2:40 pm's (item 39). Still open: a closing heard at speed (13 over 3 mph).
     Item 31 has another cause: no lurch found at all at 10:29 and 10:32 pm, and the subway flag drops at each
     station there (10:26 to 10:45 pm), so no likely hold.
 31. Stops on the 5 above ground not counted, or at least no dwell time shown and not 0 mph
@@ -1604,6 +1607,7 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
     item 30's open kind, mid-leg at 34 to 47 mph live (3:01:51, 3:15:41, 3:19:18, 3:26:02, 3:27:17 pm, the note's time),
     no closing; tapped stops at 3:14:47, 3:25:03 and 3:30:17 pm come at 30 to 42 mph live too, so the live speed
     before doesn't tell them apart. Open with item 30: what tells a lurch at speed from a stop.
+    Done (2026-12-26, `353f577`), not on the phone: see item 30.
 40. A held train is a delay, not a stop (Sun Nov 8, 9:29 pm): the A held from 9:35 pm to 9:46 pm,
     "delay on A at Nostrand, unsanitary condition on A train in front of us".
     A label for item 26; check the app showed it as one hold, and the dwell isn't counted as a normal stop's.
@@ -1850,6 +1854,8 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
     "stopped in the tunnel a few seconds earlier than my tap" (at 2:18:30 pm);
     "did not detect mid tunnel stop, says 20 mph" (at 2:19:01 pm).
     A stop in a tunnel with no station: the lurch and the live speed should show it; also check the time of the tap against the lurch.
+    Done in part (2026-12-26, `353f577`), not on the phone: a stop is also found from the phone standing still, with no lurch or doors:
+    over 75 rides, 473 of the 518 tapped stops, from 439, and 406 within 2 s, from 356. Not yet checked: these three notes themselves.
     Also "east end of 5 Av, sloped platform" (at 2:39:19 pm): a sloped platform tilts the gravity estimate while stopped; check the speed and the stop there.
 56. Tap and walk labels, from notes on the rides pulled 2026-12-10:
     "I flipped doors opening and train stopped" (Mon Nov 16, 2:57 pm, at 3:02:32 pm): the two taps are in the wrong order, so the tapped stop starts late
@@ -1947,7 +1953,7 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
     Open:
     - The live speed just after a stop: still over 2 mph 10 s after 40% of the "train stopped" taps (35% before), over 10 mph 19% (25% before).
       Before a stop is known, the live speed has drifted by a median 14 mph over the leg.
-    - Use it for the stops themselves: mid-tunnel stops (item 55), false stops (items 30, 39), and stations told apart by distance (item 62).
+    - Stops: done for missed and false ones (items 30, 39, 55, `353f577`). Left: stations told apart by distance (item 62).
     - The filter is about 4 times too sure of its speed, so its sigmas aren't to be trusted yet.
     Tools, all scratch in `data/work/i64/`: `both.sh` (scores), `tapscore.py`, `ev2.py`, `stillfit3.py`, `cost.sh`, `gap.sh`.
 
