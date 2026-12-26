@@ -326,6 +326,8 @@ const STRAP_KEEP_NS: i64 = 900_000_000_000;
 /// The rider's speed and spread (m/s) waiting for a train, each step window: otherwise the filter drifted to the 55 mph cap in a few minutes
 /// on a platform, and the next train left at that (Mon Nov 16, 2:57 pm, at 3:01:52 pm).
 const STRAP_WAIT_MPS: (f64, f64) = (0.0, 1.5);
+/// The most a train speeds up by (m/s^2).
+const TRAIN_ACCEL_MPS2: f64 = 1.4;
 /// The filter is sure of a speed this many of its sigmas over 0: it's some 4 times too sure of them.
 const SURELY_SIGMAS: f64 = 10.0;
 /// A recorded stop's stand (s): from this after its lurch to this before its departure; with neither
@@ -3768,6 +3770,16 @@ impl Fusion {
             e.accel_mps2 = 0.0;
             e.stopped = pace.is_none();
             return e;
+        }
+        // Just left on the next train, and the filter not told of the wait yet (see [`Self::waited`]), up to a step
+        // window later: as fast as a train can be going by now, not what the IMU ran to over the wait
+        // (55 mph on the way to DeKalb Av, `20261116-145702`, 3:01 pm).
+        if strapped
+            && self.waiting_ns.is_some()
+            && let Some((_, Some((_, departed)))) = self.on_foot(now_ns, &self.records())
+        {
+            let since_s = ((now_ns - departed) as f64 * 1e-9).max(0.0);
+            e.speed_mps = e.speed_mps.min(TRAIN_ACCEL_MPS2 * since_s);
         }
         // The strapdown filter takes the stop itself, unless it's sure the train was moving.
         if !strapped && let Some(stop) = self.likely_stop_unwalked(now_ns) {

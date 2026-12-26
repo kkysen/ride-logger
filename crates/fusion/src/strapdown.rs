@@ -37,6 +37,8 @@ const LET_GO: usize = 500;
 /// The seconds [`still`] looks at, in steps, and the blocks (s) it averages the IMU over.
 const STILL_STEPS: usize = 25;
 const BLOCK_S: f64 = 0.02;
+/// A speed is taken from the shaking once every this many steps.
+const PACE_STEPS: usize = 5;
 /// The phone stands still while [`still`] is over this, if for so many steps (4 s) it's over the next.
 const STILL_ON: f64 = 1.0;
 const STILL_SURE: f64 = 4.0;
@@ -77,6 +79,9 @@ struct Tuning {
     /// for minutes to what's possible, and says next to nothing over a leg.
     usual: f64,
     usual_s: f64,
+    /// How far off (m/s) the speed the shaking gives is, each time it's taken:
+    /// more than it is once, as it's as wrong again for some 15 s.
+    pace: f64,
     /// Over the fastest the train goes, how loosely (m/s) each step holds it to that.
     /// Tighter, some seconds at the most it goes made the filter so sure of that speed that it left out the next stop.
     over: f64,
@@ -112,7 +117,7 @@ impl Default for Tuning {
     fn default() -> Self {
         Self {
             accel: 0.03,
-            gravity: 2e-3,
+            gravity: 4e-3,
             turn: 0.004,
             bias_walk: 8e-6,
             bias_sigma: 2e-4,
@@ -125,6 +130,7 @@ impl Default for Tuning {
             strength_sigma: 0.4,
             usual: 12.0,
             usual_s: 30.0,
+            pace: 10.0,
             over: 60.0,
             drop: 160.0,
             steady: 0.22,
@@ -159,6 +165,8 @@ struct Step {
     shake: Shake,
     /// How much likelier the last [`STILL_STEPS`] steps are of a standing train than a moving one (a log ratio).
     still: f64,
+    /// How fast a train shaking as in the last [`STILL_STEPS`] steps goes (m/s), every [`PACE_STEPS`] steps.
+    pace: Option<f64>,
 }
 
 /// What a step says of whether the train stood, as means over the step and variances of [`BLOCK_S`] means about them.
@@ -390,6 +398,7 @@ impl Strapdown {
                 gap: true,
                 shake: Shake::default(),
                 still: 0.0,
+                pace: None,
             });
             return;
         }
@@ -404,6 +413,7 @@ impl Strapdown {
                 gap: false,
                 shake: Shake::default(),
                 still: 0.0,
+                pace: None,
             }
         });
         let carried = rotate(next, a);
@@ -436,6 +446,14 @@ impl Strapdown {
         self.shaking.hpa.1 += 1.0;
     }
 
+    /// The rider took steps from `from_ns` on: it's they who shook the phone since, not a train.
+    pub fn on_steps(&mut self, from_ns: i64) {
+        let from = self.steps.partition_point(|s| s.t_ns <= from_ns);
+        for step in self.steps.range_mut(from..) {
+            step.pace = None;
+        }
+    }
+
     /// The fastest the train goes from now on, if there's a limit.
     pub fn set_max_speed(&mut self, max_mps: Option<f64>) {
         self.max_mps = max_mps;
@@ -453,8 +471,11 @@ impl Strapdown {
         self.steps.push_back(step);
         let n = self.steps.len();
         if n >= STILL_STEPS {
-            let still = still(self.steps.range(n - STILL_STEPS..));
+            let (still, pace) = still(self.steps.range(n - STILL_STEPS..));
             self.steps[n - 1].still = still;
+            if (self.let_go + n).is_multiple_of(PACE_STEPS) {
+                self.steps[n - 1].pace = pace;
+            }
             self.follow_stillness();
         }
         self.advance();
@@ -878,6 +899,7 @@ impl Strapdown {
             gap: false,
             shake: Shake::default(),
             still: 0.0,
+            pace: None,
         });
         for (t_ns, sample) in samples {
             match sample {
@@ -1048,6 +1070,7 @@ impl Strapdown {
         &self,
         s: &mut State,
         standing: Option<f64>,
+        pace: Option<f64>,
         speeds: std::ops::Range<usize>,
         cost: &mut f64,
         mut used: Option<&mut Vec<Used>>,
@@ -1119,6 +1142,16 @@ impl Strapdown {
             }
         }
         let v = norm3([s.x[0], s.x[1], s.x[2]]);
+        if let Some(pace) =
+            pace.filter(|_| standing.is_none() && v >= STILL_MPS && self.max_mps.is_some())
+        {
+            let mut h = [0.0; N];
+            for i in 0..3 {
+                h[i] = s.x[i] / v;
+            }
+            one(s, h, pace - v, g.pace * g.pace);
+        }
+        let v = norm3([s.x[0], s.x[1], s.x[2]]);
         if let Some(max) = self.max_mps.filter(|&m| v > m) {
             let mut h = [0.0; N];
             for i in 0..3 {
@@ -1128,7 +1161,8 @@ impl Strapdown {
         }
         for m in self.speeds.range(speeds) {
             let v = norm3([s.x[0], s.x[1], s.x[2]]);
-            if !m.sure && differs(s, m.mps, m.sigma) > 9.0 {
+            // The filter is too sure of itself: drifted to 30 mph, it kept turning down the rider's own steps.
+            if !m.sure && differs(s, m.mps, m.sigma) > CHECKED * g.doubt * g.doubt {
                 continue;
             }
             if v >= STILL_MPS || m.moving() {
@@ -1207,7 +1241,7 @@ impl Strapdown {
             state = self.predict(&state, &self.steps[k]).0;
             let (standing, speeds) = self.known(k, stands);
             *cost += self.unsure(&speeds, &mut state);
-            self.measure(&mut state, standing, speeds, cost, None);
+            self.measure(&mut state, standing, self.steps[k].pace, speeds, cost, None);
             each(k, &state);
         }
         state
@@ -1453,7 +1487,14 @@ impl Strapdown {
                 self.unsure(&speeds, &mut predicted);
                 state = predicted.clone();
                 let mut used = Vec::with_capacity(5);
-                self.measure(&mut state, standing, speeds, &mut cost, Some(&mut used));
+                self.measure(
+                    &mut state,
+                    standing,
+                    self.steps[k].pace,
+                    speeds,
+                    &mut cost,
+                    Some(&mut used),
+                );
                 kept.push(Kept {
                     predicted,
                     transition,
@@ -1499,9 +1540,13 @@ impl Strapdown {
 /// how much the magnetic field changes a step, and the air pressure over the window.
 /// On rides left out of the fit, it's over 4 for 54% of the standing seconds, 0.3% of those at 5 to 15 mph,
 /// and none faster.
-fn still<'a>(steps: impl Iterator<Item = &'a Step> + Clone) -> f64 {
+///
+/// Then the speed (m/s) of a train that shakes so, by a linear fit of the same to the smoothed speeds underground
+/// (`data/work/i64/vib3.py`), off by 5 m/s: little to say of a moment, but it doesn't drift as the IMU does.
+/// Scaled so that it's right on average at each speed, not pulled to the usual one.
+fn still<'a>(steps: impl Iterator<Item = &'a Step> + Clone) -> (f64, Option<f64>) {
     if steps.clone().any(|s| s.gap) {
-        return 0.0;
+        return (0.0, None);
     }
     let log = |x: f64| (x + 1e-7).ln();
     let mut shakes: [f64; STILL_STEPS] = [0.0; STILL_STEPS];
@@ -1547,19 +1592,19 @@ fn still<'a>(steps: impl Iterator<Item = &'a Step> + Clone) -> f64 {
         log(gyro),
     ];
     let weigh = |w: [f64; 4]| (0..4).map(|i| w[i] * imu[i]).sum::<f64>();
+    let mut pace = None;
     let ratio = if n > 12 && seconds.iter().all(|s| s.3 > 0.0) {
         changes[..n].sort_by(f64::total_cmp);
         let hpa = seconds.map(|s| s.2 / s.3);
         let range =
             hpa.into_iter().fold(f64::MIN, f64::max) - hpa.into_iter().fold(f64::MAX, f64::min);
-        weigh([-1.592, -1.904, 0.722, 0.699])
-            - 1.578 * (changes[n / 2] + 0.02).ln()
-            - 0.506 * (range + 1e-3).ln()
-            - 5.599
+        let (mag, air) = ((changes[n / 2] + 0.02).ln(), (range + 1e-3).ln());
+        pace = Some(weigh([-2.331, 4.491, -0.742, -1.097]) + 3.835 * mag + 3.109 * air + 12.925);
+        weigh([-1.592, -1.904, 0.722, 0.699]) - 1.578 * mag - 0.506 * air - 5.599
     } else {
         weigh([-1.819, -2.24, 0.682, 0.692]) - 7.86
     };
-    ratio.clamp(-3.0, 6.0)
+    (ratio.clamp(-3.0, 6.0), pace)
 }
 
 /// How surprising a standstill is in a state (chi-squared with three degrees of freedom).
@@ -1773,6 +1818,27 @@ mod tests {
         assert!((at(left + 25_000_000_000) - 15.0).abs() < 0.3);
         assert!(at(stopped + 5_000_000_000) < 0.1);
         assert!(at(left - 5_000_000_000) < 0.1);
+    }
+
+    #[test]
+    fn steps_correct_a_speed_drifted_for_minutes() {
+        let mut t = Train::new();
+        t.run(20, 0.0, 0.0);
+        t.run(15, 1.0, 0.1);
+        t.run(5, 0.0, 0.1);
+        for _ in 0..3 {
+            t.run(1, 0.0, 0.1);
+            let now = t.t_ns();
+            t.f.on_likely_speed(now, 1.4, 0.8);
+        }
+        assert!(t.mph() > 30.0, "{}: the filter still knows", t.mph());
+        t.run(180, 0.0, 0.1);
+        for _ in 0..3 {
+            t.run(1, 0.0, 0.1);
+            let now = t.t_ns();
+            t.f.on_likely_speed(now, 1.4, 0.8);
+        }
+        assert!(t.mph() < 6.0, "{}: it no longer does", t.mph());
     }
 
     #[test]
