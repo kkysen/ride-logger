@@ -1875,8 +1875,11 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
     "did not detect mid tunnel stop, says 20 mph" (at 2:19:01 pm).
     A stop in a tunnel with no station: the lurch and the live speed should show it; also check the time of the tap against the lurch.
     Done in part (2026-12-26, `353f577`), not on the phone: a stop is also found from the phone standing still, with no lurch or doors:
-    over 75 rides, 473 of the 518 tapped stops, from 439, and 406 within 2 s, from 356. Not yet checked: these three notes themselves.
+    over 75 rides, 473 of the 518 tapped stops, from 439, and 406 within 2 s, from 356.
+    Checked: the smoothed speed has all three (0 mph 0:28 to 0:12 before the first note, and at 2:18:30 and 2:19:01 pm);
+    the live speed still missed the first one, at 13 to 21 mph.
     Also "east end of 5 Av, sloped platform" (at 2:39:19 pm): a sloped platform tilts the gravity estimate while stopped; check the speed and the stop there.
+    Checked: the stop is found, and the speed there is 0.
 56. Tap and walk labels, from notes on the rides pulled 2026-12-10:
     "I flipped doors opening and train stopped" (Mon Nov 16, 2:57 pm, at 3:02:32 pm): the two taps are in the wrong order, so the tapped stop starts late
     (use the lurch and the door sound, not the order);
@@ -1980,6 +1983,7 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
       75 s after, the smoothed speed tells whether the train rode on, and the stop moves to where it stood.
       Recorded at over 8 mph: 59 to 25; tapped stops within 2 s 421 of 518 (from 406), within 10 s 462 (from 447).
       Left: about a dozen still over 10 s early, some with a closing heard at speed.
+      Listed twice, a few seconds apart, 49 times over 75 rides: a stop guessed or moved before its lurch was decided on. Fixed: 1 left.
     - Legs far off their track's length: 61 of 420 to 30 of 445. With GNSS above ground, most such legs have a wrong stop or station, not speed.
       Long legs the speed sags over are now held to the track by its sigmas (`c563a15`): 90th percentile 3.53 to 3.09 mph.
     - Waiting for a train, the speed drifted to the 55 mph cap, and the next train left at that (item 52). Done (`273968a`):
