@@ -34,8 +34,10 @@ pub const LEVEL: i32 = 19;
 const PACKED_LEVEL: i32 = 1;
 /// Written into a session once every stream was handled; uploads wait for it.
 pub const MARKER: &str = ".recompressed";
-/// What the first version wrote into [`MARKER`] for a stream over its 512 MiB limit, which it left as recorded.
-const OLD_TOO_LARGE: &str = "too large to check in memory";
+/// The first line of a [`MARKER`]: how its streams were recompressed (see [`crate::audio_pack`]).
+/// One without it can be from before audio was packed, and is done again: 84 rides went from 11.1 to 7.8 GB.
+/// A later way that's worth redoing rides for changes this.
+const PACKING: &str = "packing: 2";
 const TMP_SUFFIX: &str = ".recompress-tmp";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -143,30 +145,19 @@ fn audio_streams(dir: &Path) -> std::collections::BTreeMap<String, Audio> {
         .collect()
 }
 
-/// The stream files (with `.zst`) the [`MARKER`] in `dir` says were left as recorded for being too large,
-/// or `None` if there's no marker (every stream needs handling).
-fn marked_too_large(dir: &Path) -> Option<std::collections::BTreeSet<String>> {
-    let text = fs::read_to_string(dir.join(MARKER)).ok()?;
-    Some(
-        text.lines()
-            .filter(|l| l.contains(OLD_TOO_LARGE))
-            .filter_map(|l| l.split_once(": ").map(|(n, _)| n.to_owned()))
-            .collect(),
-    )
-}
-
-/// Whether the session in `dir` still needs [`recompress_session`]: it has no [`MARKER`],
-/// or its marker names a stream that an earlier version left as recorded for being too large.
+/// Whether the session in `dir` still needs [`recompress_session`]: it has no [`MARKER`], or one from before [`PACKING`].
 pub fn needs_recompression(dir: &Path) -> bool {
-    marked_too_large(dir).is_none_or(|too_large| !too_large.is_empty())
+    fs::read_to_string(dir.join(MARKER)).map_or(true, |text| text.lines().next() != Some(PACKING))
 }
 
 /// Recompresses every stream of the session in `dir`, in name order; writes [`MARKER`] once all were handled.
-/// If the session has a marker already, only the streams it names as too large are redone
-/// (see [`needs_recompression`]); the other streams' lines stay as they were, and aren't in the result.
+/// Does nothing if it needn't (see [`needs_recompression`]).
 /// A stream that `session.pb` has a `content_sha256` for is checked against it and kept on a mismatch;
 /// the ones without get theirs written into `session.pb` (atomically) once all were handled.
 pub fn recompress_session(dir: &Path, level: i32) -> anyhow::Result<Vec<(String, Outcome)>> {
+    if !needs_recompression(dir) {
+        return Ok(Vec::new());
+    }
     let audio = audio_streams(dir);
     let info = crate::read::Session::open(dir).ok().map(|s| s.info);
     let recorded = |name: &str| -> Option<[u8; 32]> {
@@ -183,12 +174,8 @@ pub fn recompress_session(dir: &Path, level: i32) -> anyhow::Result<Vec<(String,
         .filter(|n| n.ends_with(&format!(".{STREAM_EXTENSION}")))
         .collect();
     names.sort();
-    let old_marker = fs::read_to_string(dir.join(MARKER)).ok();
-    let redo = marked_too_large(dir);
     let results: Vec<(String, Outcome)> = names
-        .iter()
-        .filter(|n| redo.as_ref().is_none_or(|r| r.contains(*n)))
-        .cloned()
+        .into_iter()
         .map(|name| {
             let path = dir.join(&name);
             let encoding = match audio.get(&name) {
@@ -212,16 +199,9 @@ pub fn recompress_session(dir: &Path, level: i32) -> anyhow::Result<Vec<(String,
     // Written beside and renamed over, so a marker is never half there.
     let marker_tmp = dir.join(format!("{MARKER}{TMP_SUFFIX}"));
     let mut marker = File::create(&marker_tmp)?;
-    for name in &names {
-        match results.iter().find(|(n, _)| n == name) {
-            Some((_, outcome)) => writeln!(marker, "{name}: {outcome}")?,
-            None => {
-                let kept = old_marker.as_deref().unwrap_or("").lines();
-                for line in kept.filter(|l| l.starts_with(&format!("{name}: "))) {
-                    writeln!(marker, "{line}")?;
-                }
-            }
-        }
+    writeln!(marker, "{PACKING}")?;
+    for (name, outcome) in &results {
+        writeln!(marker, "{name}: {outcome}")?;
     }
     marker.sync_all()?;
     drop(marker);

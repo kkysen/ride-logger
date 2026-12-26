@@ -1754,6 +1754,13 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
       stored exactly, as needed for identical replays (the detector's 64-bit values, or 32-bit if the detector rounds to that live too), 1 to 2 MB/h before compression. Thresholds (steps, prominence, durations) can be retuned on it, band edges and windows can't,
       so also store 1/3-octave band levels (26 bands, 50 Hz to 16 kHz, 10 Hz) for later detectors: about 1 MB/h at 0.1 dB.
       Altogether at most 2 to 3 MB/h, beside about 39 MB/h of Opus and 13 MB/h of sensors.
+    - Older rides repacked (2026-12-26): the 84 on the laptop, 11.1 to 7.8 GB, with today's audio packing.
+      Every chunk was compared with the original's by the app's reader. The original files' SHA-256s, sizes, times, and markers
+      are in `data/original-hashes-2026-12-26/`. A better audio codec isn't worth building: at most 3% more.
+    - The same on the phone, next time it's connected (rider, 2026-12-26), in this order:
+      save the SHA-256 of every ride file on the phone to the laptop, pull the new rides, and only then install,
+      as a version with the marker's `packing` line starts repacking as soon as the app is opened.
+      Then check the repacked rides' hashes and contents against the laptop's.
 43. Done, not on the phone (`9e8a903`, `2211995`): live speed over 100 mph outdoors (Mon Nov 9, 12:50 pm, at 1:06:32 pm): "it's going crazy high speeds now
     even outdoors with gnss doppler, over 100 mph", 44 s after boarding (1:05:48 pm).
     The average speed too: "totally wrong" (1:06:48 pm), then "more normal now but still too high (11 mph), but was 26 mph" (1:08:26 pm).

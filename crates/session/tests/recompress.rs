@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use ride_session::proto::StreamInfo;
 use ride_session::read::Session;
 use ride_session::recompress::{
-    Encoding, LEVEL, MARKER, Outcome, content_sha256, recompress_session, recompress_stream,
-    recompress_stream_checked,
+    Encoding, LEVEL, MARKER, Outcome, content_sha256, needs_recompression, recompress_session,
+    recompress_stream, recompress_stream_checked,
 };
 use ride_session::write::{StreamWriter, write_session_info};
 use ride_session::{FORMAT_VERSION, SensorChunk, SessionInfo};
@@ -378,42 +378,33 @@ fn audio_content_sha256_is_the_same_as_pcm_and_packed() {
 }
 
 #[test]
-fn old_marker_with_a_too_large_stream_redoes_only_that_stream() {
-    use ride_session::recompress::needs_recompression;
+fn a_ride_recompressed_before_audio_was_packed_is_done_again_once() {
     let dir = tempfile::tempdir().unwrap();
-    let info = SessionInfo {
-        format_version: FORMAT_VERSION,
-        streams: ["big", "done"]
-            .map(|name| StreamInfo {
-                name: name.into(),
-                ..Default::default()
-            })
-            .to_vec(),
-        ..Default::default()
-    };
-    write_session_info(dir.path(), &info).unwrap();
-    let big = write_stream(dir.path(), "big", 3);
-    let done = write_stream(dir.path(), "done", 3);
+    audio_session(dir.path());
+    let path = write_audio(dir.path(), 5);
+    let recorded = Session::open(dir.path())
+        .unwrap()
+        .read_audio("audio")
+        .unwrap()
+        .chunks;
     assert!(needs_recompression(dir.path()));
-    let done_before = fs::read(&done).unwrap();
     let marker = dir.path().join(MARKER);
-    fs::write(
-        &marker,
-        "big.zst: kept original: too large to check in memory\ndone.zst: replaced, 9 -> 8 bytes\n",
-    )
-    .unwrap();
+    fs::write(&marker, "audio.zst: replaced, 9 -> 8 bytes\n").unwrap();
     assert!(needs_recompression(dir.path()));
     let results = recompress_session(dir.path(), LEVEL).unwrap();
-    assert_eq!(results.len(), 1);
-    assert_eq!(results[0].0, "big.zst");
-    assert!(matches!(results[0].1, Outcome::Replaced { .. }));
-    assert_eq!(fs::read(&done).unwrap(), done_before);
-    let text = fs::read_to_string(&marker).unwrap();
     assert!(
-        text.contains("done.zst: replaced, 9 -> 8 bytes\n"),
-        "{text}"
+        matches!(results[..], [(_, Outcome::Replaced { .. })]),
+        "{results:?}"
     );
-    assert!(text.contains("big.zst: replaced, "), "{text}");
     assert!(!needs_recompression(dir.path()));
-    assert!(fs::metadata(&big).unwrap().len() > 0);
+    let text = fs::read_to_string(&marker).unwrap();
+    assert!(text.contains("audio.zst: replaced, "), "{text}");
+    let packed = fs::read(&path).unwrap();
+    assert!(recompress_session(dir.path(), LEVEL).unwrap().is_empty());
+    assert_eq!(fs::read(&path).unwrap(), packed);
+    let after = Session::open(dir.path())
+        .unwrap()
+        .read_audio("audio")
+        .unwrap();
+    assert_eq!(after.chunks, recorded);
 }

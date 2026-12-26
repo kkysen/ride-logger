@@ -343,7 +343,7 @@ fn marker_names_each_stream_content_sha256_before_and_after() {
         before
     );
     let marker = fs::read_to_string(dir.path().join(MARKER)).unwrap();
-    assert!(marker.starts_with("gyro_uncal.zst: replaced, "), "{marker}");
+    assert!(marker.contains("\ngyro_uncal.zst: replaced, "), "{marker}");
     assert!(
         marker.contains(&format!("content SHA-256 {before}\n")),
         "{marker}"
