@@ -1590,6 +1590,10 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
     and a boarding walk withholding the route until the next station is named (a walk that ends at a departure from the stop could be told apart).
     Rider's idea (2026-11-15): while the route is unknown after boarding at a platform, show every line whose trip is at that station then in the recorded feeds,
       e.g. "1/2/3" at 96 St when a 1 and a 2 or 3 are both there, in the MTA's order (item 38), narrowed as stations and stops rule lines out.
+      Mostly there already: with no route, the lines the train could be are shown, narrowed by its stations.
+      Over all 75 rides, for the time riding: the route, right, 60.5%; no route but one line, right, 13.6%; several lines, the right one among them, 13.6%.
+      Tried and dropped (2026-12-26): narrowing those to the lines with a trip at the last stop as the train stood there, give or take 45 s.
+      One line, right, for 7:00 more of 15:55 h, but one wrong line for 2:00 more: trains of the lines sharing a platform come too close together.
 35. Station cells missing (the registered cell, item 7 of 2026-10-21):
     none at 138 St and 149 St-Grand Concourse on the 5 (Tue Oct 27, 10:04 pm, at 10:16 and 10:21 pm);
     the southbound 4 missed 110 St, 103 St, 86 St and 59 St (Mon Nov 2, 6:04 pm, at 6:22 and 6:24 pm);
