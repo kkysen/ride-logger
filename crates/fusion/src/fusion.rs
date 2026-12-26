@@ -326,6 +326,9 @@ const STRAP_KEEP_NS: i64 = 900_000_000_000;
 /// The rider's speed and spread (m/s) waiting for a train, each step window: otherwise the filter drifted to the 55 mph cap in a few minutes
 /// on a platform, and the next train left at that (Mon Nov 16, 2:57 pm, at 3:01:52 pm).
 const STRAP_WAIT_MPS: (f64, f64) = (0.0, 1.5);
+/// A lurch that may have stopped the train shows it standing if it was going under this (m/s),
+/// until it's scored, this long (ns) after.
+const EASED: (f64, i64) = (4.5, 8_000_000_000);
 /// The most a train speeds up by (m/s^2).
 const TRAIN_ACCEL_MPS2: f64 = 1.4;
 /// The filter is sure of a speed this many of its sigmas over 0: it's some 4 times too sure of them.
@@ -885,6 +888,8 @@ pub struct Fusion {
     /// Every lurch the stop detector scored ([`train_stops::Event::Likely`]), kept or not, in time order:
     /// for telling a station passed from one stopped at (see [`Fusion::passes`]).
     lurches: Vec<i64>,
+    /// The last [`train_stops::Event::Eased`].
+    eased_ns: Option<i64>,
     /// The departure the speed's leg cap counts from (see [`LiveSpeedEstimator::start_leg`]), if on one,
     /// the station it left, and the last station the radio named on the way (see [`Fusion::anchor_by_radio`]).
     leg_since_ns: Option<i64>,
@@ -1024,6 +1029,7 @@ impl Fusion {
             departures: Vec::new(),
             starts: Vec::new(),
             lurches: Vec::new(),
+            eased_ns: None,
             leg_since_ns: None,
             leg_from: None,
             leg_radio: None,
@@ -2699,6 +2705,7 @@ impl Fusion {
                     self.lurches.push(stop.t_ns);
                     self.on_likely_stop(stop)
                 }
+                train_stops::Event::Eased(at) => self.eased_ns = Some(at),
                 train_stops::Event::Departed(at) => {
                     if self.context.in_subway
                         && let Some(stop) =
@@ -3783,6 +3790,17 @@ impl Fusion {
         {
             let since_s = ((now_ns - departed) as f64 * 1e-9).max(0.0);
             e.speed_mps = e.speed_mps.min(TRAIN_ACCEL_MPS2 * since_s);
+        }
+        if strapped
+            && self.context.in_subway
+            && e.speed_mps < EASED.0
+            && self
+                .eased_ns
+                .is_some_and(|t| now_ns > t && now_ns - t < EASED.1)
+        {
+            e.speed_mps = 0.0;
+            e.accel_mps2 = 0.0;
+            e.stopped = true;
         }
         // The strapdown filter takes the stop itself, unless it's sure the train was moving.
         if !strapped && let Some(stop) = self.likely_stop_unwalked(now_ns) {

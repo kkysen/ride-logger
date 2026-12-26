@@ -32,6 +32,8 @@ const BRAKING_MPS2: f64 = 0.2;
 const AFTER_S: (f64, f64) = (1.0, 5.0);
 const BRAKED_S: f64 = 20.0;
 const AFTER_MAX_MPS2: f64 = 0.1;
+/// The seconds after a lurch that say it may have stopped the train ([`Event::Eased`]).
+const EASED_S: (f64, f64) = (0.5, 2.0);
 const MIN_SCORE: f64 = 0.2;
 const ONSET_MPS2: f64 = 0.15;
 pub const SEP_S: f64 = 30.0;
@@ -90,6 +92,9 @@ pub enum Event {
     /// A lurch the car settled after, as soon as it's scored (the 5 s after it seen), before [`SEP_S`] decides
     /// whether a stronger one follows: for showing the stop live; [`Event::Stopped`] is what's kept.
     Likely(Stop),
+    /// The train may just have stopped: a lurch the force has stayed down after for [`EASED_S`], not scored yet.
+    /// Braking that only eased looks the same for that long.
+    Eased(i64),
     /// A start surge's beginning: the train pulling away.
     Departed(i64),
     /// A weaker start (see [`HELD_MPS2`]), which may be one while moving: only for ending a likely stop.
@@ -117,6 +122,8 @@ pub struct StopDetector {
     last_end_ns: Option<i64>,
     /// Lurches waiting for their score, and scored ones waiting [`SEP_S`] to see if a better one comes.
     unscored: VecDeque<usize>,
+    /// The same, waiting for [`EASED_S`].
+    easing: VecDeque<usize>,
     scored: VecDeque<(i64, f64, i64, (f64, f64))>,
     last_stop: Option<Stop>,
     next_surge: usize,
@@ -181,6 +188,7 @@ impl StopDetector {
             next_end: 0,
             last_end_ns: None,
             unscored: VecDeque::new(),
+            easing: VecDeque::new(),
             scored: VecDeque::new(),
             last_stop: None,
             next_surge: 0,
@@ -400,7 +408,20 @@ impl StopDetector {
                     .count();
                 if braking as f64 / (b - a) as f64 >= BRAKING_SHARE {
                     self.unscored.push_back(i);
+                    self.easing.push_back(i);
                 }
+            }
+        }
+        while let Some(&i) = self.easing.front() {
+            if i + Self::samples(EASED_S.1) > self.end() {
+                break;
+            }
+            self.easing.pop_front();
+            let u = self.mean(i.saturating_sub(Self::samples(SUSTAINED_S)), i);
+            let size = dot(u, u).sqrt().max(1e-12);
+            let after = self.mean(i + Self::samples(EASED_S.0), i + Self::samples(EASED_S.1));
+            if dot(after, u) / size < AFTER_MAX_MPS2 {
+                events.push(Event::Eased(self.time(i)));
             }
         }
         // Score lurches once the 5 s after them have come.
