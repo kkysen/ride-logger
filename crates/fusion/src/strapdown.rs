@@ -78,6 +78,7 @@ struct Tuning {
     usual: f64,
     usual_s: f64,
     /// Over the fastest the train goes, how loosely (m/s) each step holds it to that.
+    /// Tighter, some seconds at the most it goes made the filter so sure of that speed that it left out the next stop.
     over: f64,
     /// How much better the fit must get (as a chi-squared) for a stand to be dropped:
     /// much, as the filter is some 4 times too sure of its speeds.
@@ -124,7 +125,7 @@ impl Default for Tuning {
             strength_sigma: 0.4,
             usual: 12.0,
             usual_s: 30.0,
-            over: 20.0,
+            over: 60.0,
             drop: 160.0,
             steady: 0.22,
             leaving: 0.45,
