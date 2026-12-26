@@ -128,7 +128,11 @@ cell_id,station,lines,lat,lon
 29443969,Crown Hts-Utica Av,3 4,40.668897,-73.932942
 29443970,Nostrand Av,A C,40.680438,-73.950426
 29444476,Grand Army Plaza,2 3,40.675235,-73.971046
+29444477,Eastern Pkwy-Brooklyn Museum,2 3,40.671987,-73.964375
+29444478,Franklin Av-Medgar Evers College,2 3 4 5,40.670682,-73.958131
 29444484,Grand Army Plaza,2 3,40.675235,-73.971046
+29444485,Eastern Pkwy-Brooklyn Museum,2 3,40.671987,-73.964375
+29444486,Franklin Av-Medgar Evers College,2 3 4 5,40.670682,-73.958131
 29444746,Atlantic Av-Barclays Ctr,B Q,40.684460,-73.976890
 29444747,Atlantic Av-Barclays Ctr,2 3 4 5,40.684359,-73.977666
 29444776,Atlantic Av-Barclays Ctr,D N R,40.683666,-73.978810

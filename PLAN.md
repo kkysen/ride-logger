@@ -1168,6 +1168,10 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
     to Times Sq (the stops between have no station; item 21's stale line).
     The rider's ground truth for Tue Nov 3, 6:01 pm: the W from 30 Av to 57 St-7 Av, then the Q to Times Sq
     ("switched to Q" at 6:19 pm, right after tagging the Q's car 5048).
+    Another (2026-12-26): Mon Nov 16, 2:57 pm was the 3 to Crown Hts-Utica Av, the 4 to Franklin Av, then the 2,
+    and the 3 is shown for all of it (from Franklin Av on only since its cells were added; no route before).
+    The 3 was 1:31 and 2:28 late at the two stops after the change, by the feeds,
+    but trains the rider did stay on are up to 3:40 late (the L at 14 St, the 1 at 96 St), so lateness can't tell.
     Checked again (2026-11-08) with the recorded GTFS-RT: the W `108200_N..S72R` and the Q `109100_Q..S36R`
     are both at 57 St-7 Av at 6:19:30 pm, the rider's dwell (6:19:17 to 6:19:32 pm).
     Settled, the W reached 49 St at 6:22:26 pm, after the rider stopped at Times Sq (6:21:49 pm): not the W.
@@ -1574,7 +1578,8 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
     Mostly fixed (2026-12-26), not on the phone: on that last ride the cells were there, a new one at each station; the app's table lacked them,
     as it had only the 53 the rider tagged up to Oct 24. `station_cells_from_stops.py` adds 246 from the stops of all 75 rides.
     On rides left out, underground, it names 74% of the stops, 96% as the replay did. Tapped stops named: 456 to 468 of 518.
-    Left: Franklin Av and Eastern Pkwy (cells 29444478 and 86, 29444477 and 85) aren't in it, as the replay names neither stop.
+    Franklin Av and Eastern Pkwy (cells 29444478 and 86, 29444477 and 85) added by hand (2026-12-26),
+    as the replay named neither stop: both are now named on Mon Nov 16, 2:57 pm.
 36. Wrong car number shown (Tue Nov 3, 6:01 pm, at 6:14 pm): the app's car number was wrong;
     the rider's tags are right: 5546 on the W (6:04 pm) and 5048 on the Q (6:19 pm).
     Why (checked 2026-11-08): the app shows the car beacon's ID as "car" (`Status::car`, `MainActivity.kt`),
