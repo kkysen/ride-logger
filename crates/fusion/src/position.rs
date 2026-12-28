@@ -30,6 +30,10 @@ const GATE_CHI2: f64 = 16.0;
 /// This many position updates rejected in a row means the filter, not the measurements, went wrong
 /// (e.g. dead reckoning off a phone in a pocket): it restarts at the next one.
 const RESET_AFTER_REJECTED: u32 = 5;
+/// Or this many as sure as this (m, one sigma): on an Amtrak train at 105 mph (`20261224-134236`, 2:16 pm),
+/// the direction of travel was off, and 4 of each 5 fixes good to 4 m were rejected, up to 1.2 km from the path.
+const RESET_AFTER_SURE: u32 = 2;
+const SURE_M: f64 = 10.0;
 /// Android's horizontal accuracy is a 68% radius; a per-axis sigma is about this fraction of it.
 const ACCURACY_TO_SIGMA: f64 = 1.0 / 1.515;
 /// How long the speed estimator's error stays correlated (s): about the time between stops,
@@ -316,9 +320,17 @@ impl PositionFilter {
     }
 
     fn update_position(&mut self, t_ns: i64, en: [f64; 2], r: [[f64; 2]; 2]) {
-        let restart = self.rejected_in_row >= RESET_AFTER_REJECTED;
+        let sure = r[0][0].max(r[1][1]) <= SURE_M * SURE_M;
+        let restart = self.rejected_in_row
+            >= if sure {
+                RESET_AFTER_SURE
+            } else {
+                RESET_AFTER_REJECTED
+            };
         if restart {
             self.resets += 1;
+            // The direction may be what was wrong: the fixes give it again.
+            self.heading = None;
         }
         if !self.initialized() || restart {
             self.rejected_in_row = 0;
@@ -860,5 +872,27 @@ mod tests {
         }
         let e = forward(&inputs).pop().unwrap();
         assert!(e.velocity[1] > 9.0 && e.velocity[0].abs() < 1.0, "{e:?}");
+    }
+
+    #[test]
+    fn sure_fixes_correct_a_wrong_direction() {
+        // At 45 m/s, the gyro has the train turn at 30 s, and it doesn't: a phone turned in the hand.
+        let plane = Plane::new(LAT0, LON0);
+        let mut inputs = Vec::new();
+        for t in 0..=60 {
+            if t == 30 {
+                inputs.push((t * S, PositionInput::Turn(1.0)));
+            }
+            inputs.push((t * S, fix(&plane, [45.0 * t as f64, 0.0])));
+            inputs.push((t * S, PositionInput::Speed(45.0, 0.25)));
+            inputs.push((t * S, PositionInput::Sample));
+        }
+        let off: Vec<f64> = smooth(&inputs)
+            .iter()
+            .enumerate()
+            .map(|(t, e)| error_m(&plane, e, [45.0 * t as f64, 0.0]))
+            .collect();
+        assert!(off.iter().all(|&m| m < 60.0), "{off:.0?}");
+        assert!(off.iter().filter(|&&m| m > 10.0).count() <= 5, "{off:.0?}");
     }
 }
