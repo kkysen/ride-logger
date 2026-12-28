@@ -2151,7 +2151,7 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
     The rider had to stop and start again to change it, so the Amtrak trip is two rides, with no audio in the second.
     Built (`e40a6ad`, and `99b2c1a` for the doors): a button at the top of the recording screen, and the switch in the settings.
     The time without audio is a gap in the ride's one audio stream. It can only be turned on with the app open, which the rider expects.
-    Not on the phone yet. To check there: off and on again mid-ride, on for the first time mid-ride, and Android's microphone indicator going out.
+    On the phone since 2026-12-28 (0.1.30). To check there: off and on again mid-ride, on for the first time mid-ride, and Android's microphone indicator going out.
 68. Switches (rider, Thu Dec 24, 1:42 pm, at 2:15:17 pm: "could you feel the jerk as we went over a switch at about 40 mph to switch tracks?"). Yes.
     At 2:14:01 pm, 1:16 before the note, at 42 mph, at 40.3761, -74.5479: the hardest jolt of the 1:45 at that speed,
     2.1 to 2.4 m/s² level and 2.8 up and down, averaged over 0.1 s.
@@ -2162,9 +2162,10 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
 69. The app's new screens and map (rider, 2026-12-27: the most used buttons easy to use while looking at the live speed,
     what's unimportant hidden, and the map prettier, with train tracks, underground too).
     Built (`85a483c`, `4633897`), with the calculation bugs found along the way (`981f973`, `d3d4ede`, `2ed3f33`) and recording without location (`d922a56`).
-    Not on the phone yet: the rider said not to install 0.1.30 for now (2026-12-28).
+    On the phone since 2026-12-28 (0.1.30), not tried there yet.
+    The map credits the MTA for the subway's lines.
     - To check there: the map draws, with its tracks with no network too; its gestures; and the buttons while riding.
-    - To decide: whether the map credits the MTA for the subway's lines, and what to do with the old map's saved tiles, up to 1 GB, now unused.
+    - To decide: what to do with the old map's saved tiles, up to 1 GB, now unused.
 70. Stops from the location and the live schedule (rider, 2026-12-28: "use gps location (incl recent nearby ones fused with underground localization)
     and the live schedule to estimate stops too. this could work well on amtrak for example").
     Now a stop is mostly felt (a lurch, doors, standing still); outside New York, also from GNSS standing still at a mapped station (`5dae609`).
@@ -2182,11 +2183,14 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
     Since `5dae609`, no stop is listed while GNSS has the train moving fast: 836 stops instead of 895 on 75 NYC rides,
     and 487 of the 518 tapped ones found instead of 488 (item 65).
     The taps don't settle it: not every stop is tapped, so a real one could be among those gone and not show in that count.
-    - To do: go through every stop that's gone or moved, on the 21 or so rides that changed,
-      and tell whether each was real from GNSS's speed and position, the doors, the train feeds, and the stations in order on the line.
-    - Also check what else changed with them: the station names, the lines, and the live status
-      (on Tue Oct 27, 10:04 pm, 2 stops moved by 2 to 4 s, and some status lines are gone).
-    - Then fix any real stop lost, Gun Hill Rd on that ride first.
+    - On 2026-12-28 we reviewed the NYC rides whose stops changed (21 of 75 rides, 62 old stops and 3 new ones unmatched within 15 s).
+      The raw review is in `data/work/ui-20261228/stops/`.
+      One real stop at Gun Hill Rd was lost
+      (a GNSS stand 26 m away, then walking, 374 s after the last detected departure, past the 300 s search),
+      the Junction Blvd arrival is 22 s late (door audio is 3 s after the old arrival),
+      and an extra Broadway stop 221 m away looks false.
+      The train or bus was moving at the other 60 times, though four nearby bus dwells are still uncertain.
+      No detector changes yet, so the three problems above still need fixing and a recheck.
     - Tools: `data/work/rail/final.sh` and `tapcheck.py`, with the outputs from before in `data/work/rail/shown/*-old.txt`: keep those.
       The `*-final.txt` there are from the variant that was dropped (835 stops), so run it again first.
 
