@@ -2096,7 +2096,7 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
 65. Rides outside the NYC subway (rider, 2026-12-24 and 26: "add Amtrak support"; "need different speed limits for different lines in different cities").
     Pulled 2026-12-28, all recorded on 0.1.29: Amtrak train 45 (Thu Dec 24, 1:37 pm, 5 min with audio, then 1:42 pm, 1:25 h without),
     the SEPTA T1 (Thu Dec 24, 3:13 pm), and the SEPTA L (Sat Dec 26, 1:43 pm, car 1178, the first car).
-    Replayed with the working tree of 2026-12-28 (`eac81a5` and the uncommitted UI and calculation changes) unless it says 0.1.29.
+    Replayed with the working tree of 2026-12-28 (`eac81a5` and the changes since committed up to `e40a6ad`) unless it says 0.1.29.
     - What is NYC's only: the stations, the tracks, the lines, the train feeds, the door chimes and car types, and the 55 mph cap.
       Outside the city no stop is named. The SEPTA L shows as an R62, and Amtrak as an NTT, then an R62, in the tunnel.
       Amtrak shows as the subway in the tunnel until 1:41:18 pm, and again around Newark (1:48:56 to 1:50:16 pm, 1:52:36 to 1:54:26 pm).
@@ -2105,7 +2105,7 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
       In the North River tunnel, with no GNSS, it does: the replayed speed sits at 55 mph for almost 2:00, then jumps to 86 mph
       when the status changes from subway to vehicle, and it is 60 mph where GNSS comes back.
       That is 6.3 km by the first fix, 4.9 km in a straight line from Penn Station (if it started there), so far too long.
-      The 86 mph is from the uncommitted change that takes the subway's cap off other rides; the drift under it is older.
+      The 86 mph is from the change that takes the subway's cap off other rides (`981f973`); the drift under it is older.
       The live speed (replayed) did better there: 45 to 52 mph over the last minute before GNSS.
       The SEPTA L's limit is 55 mph (a SEPTA instructor, in the Inquirer, 2024-01-11), so its cap is the same as NYC's by chance;
       this ride's smoothed speed tops out at 41 mph.
@@ -2114,6 +2114,11 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
       A stop should never be listed while fresh GNSS says the train is moving that fast.
     - The SEPTA T1: 2 of 4 tapped stops found, and live the second lasts 2:05, over the ride to the next.
       Live, the status changes between vehicle, subway, and unknown 9 times in 5 min.
+    - Design (decided with the rider, 2026-12-28): rail everywhere in the world, from OpenStreetMap, with agencies' own data where it exists.
+      One file per fixed square of the map, holding its stations, lines, and tracks, with tunnels and speed limits.
+      Common places are built ahead and hosted on `ride-logger`'s GitHub releases; anywhere else, the phone gets the square from public servers.
+      Nothing is published without the rider's yes. The builder, `crates/rail`, is in progress.
+      Then: the fusion uses these files instead of NYC's built-in ones, and these rides are replayed on them.
     - Data to look into: SEPTA's GTFS (`https://github.com/septadev/GTFS`) and Amtrak's (`https://content.amtrak.com/content/gtfs/GTFS.zip`).
       Not downloaded or checked yet. Whether SEPTA has a real-time feed for the L is unknown, and no official one for Amtrak was found.
     - A ride starting outside NYC with no position yet polls all of the MTA's feeds once (9 responses on both SEPTA rides); small, but useless.
@@ -2130,8 +2135,9 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
     - The doors: of 8 openings, none was heard. Of the 2 door cycles listed, one is before boarding and one is 0:55 long, while riding. The chimes are learned from NYC's trains.
 67. Turning audio on and off during a recording (rider, Thu Dec 24, 1:42 pm: "we should be able to turn audio on and off in the middle of a recording").
     The rider had to stop and start again to change it, so the Amtrak trip is two rides, with no audio in the second.
-    Audio is only decided when a recording starts (`RecorderService.kt`), as is the service's microphone type.
-    Needs the audio stream to allow gaps, and Android to let the type be added while recording, which it does only with the app open; check both.
+    Built (`e40a6ad`, and `99b2c1a` for the doors): a button at the top of the recording screen, and the switch in the settings.
+    The time without audio is a gap in the ride's one audio stream. It can only be turned on with the app open, which the rider expects.
+    Not on the phone yet. To check there: off and on again mid-ride, on for the first time mid-ride, and Android's microphone indicator going out.
 68. Switches (rider, Thu Dec 24, 1:42 pm, at 2:15:17 pm: "could you feel the jerk as we went over a switch at about 40 mph to switch tracks?"). Yes.
     At 2:14:01 pm, 1:16 before the note, at 42 mph, at 40.3761, -74.5479: the hardest jolt of the 1:45 at that speed,
     2.1 to 2.4 m/s² level and 2.8 up and down, averaged over 0.1 s.
@@ -2139,6 +2145,12 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
     Jolts alone don't tell a switch: there are harder ones within 3 min (2:11:04, 2:15:26, and 2:15:55 pm), not looked into.
     To do: find switches from both together, and use them underground against the tracks' map, where a switch also says which track the train is on.
     Tools for items 65 to 68, scratch in `data/work/rides-20261228/`: `trace.py`, `switch.py`, `track.py`, and `smoothdump.rs`.
+69. The app's new screens and map (rider, 2026-12-27: the most used buttons easy to use while looking at the live speed,
+    what's unimportant hidden, and the map prettier, with train tracks, underground too).
+    Built (`85a483c`, `4633897`), with the calculation bugs found along the way (`981f973`, `d3d4ede`, `2ed3f33`) and recording without location (`d922a56`).
+    Not on the phone yet: the rider said not to install 0.1.30 for now (2026-12-28).
+    - To check there: the map draws, with its tracks with no network too; its gestures; and the buttons while riding.
+    - To decide: whether the map credits the MTA for the subway's lines, and what to do with the old map's saved tiles, up to 1 GB, now unused.
 
 ## Future: flights
 - Same logger, in airplane mode: GNSS is receive-only and usually keeps working; needs a window seat, expect weak signal and gaps.
