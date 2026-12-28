@@ -238,7 +238,7 @@ impl Shaking {
             accel: s.accel.variance(),
             gyro: s.gyro.variance(),
             mag: (s.mag.1 > 0.0).then(|| s.mag.0.map(|x| x / s.mag.1)),
-            hpa: (s.hpa.1 > 0.0).then(|| s.hpa.0 / s.hpa.1),
+            hpa: (s.hpa.1 > 0.0).then_some(s.hpa.0 / s.hpa.1),
         }
     }
 }
@@ -465,7 +465,7 @@ impl Strapdown {
             .filter_map(|s| s.riding)
             .fold((0, 0.0), |(n, sum), x| (n + 1, sum + x));
         let all = (b.max(a) - a) / PACE_STEPS;
-        (n > 0 && n * 10 >= all * 6).then(|| sum / n as f64)
+        (n > 0 && n * 10 >= all * 6).then_some(sum / n as f64)
     }
 
     /// The rider took steps from `from_ns` on: it's they who shook the phone since, not a train.

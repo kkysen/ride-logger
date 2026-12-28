@@ -1145,7 +1145,7 @@ impl LiveSpeedEstimator {
         };
         let stopped = self.stopped;
         let c = &mut self.cars[i];
-        let along = (c.pending_dt > 0.0).then(|| c.pending_sum / c.pending_dt);
+        let along = (c.pending_dt > 0.0).then_some(c.pending_sum / c.pending_dt);
         c.pending_sum = 0.0;
         c.pending_dt = 0.0;
         let dt = if c.last_ns == 0 {
