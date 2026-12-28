@@ -2215,8 +2215,10 @@ Wrong data first (72 to 75), then the screens (76 to 79).
     - "differentiating between door and dwell times is gone now (and time to open door and time to move after closing door)":
       bring back all four: stopping to doors opening, doors open, doors closed to moving, and the whole dwell.
     - "when you label the trains in the graph at the top, that's great, but use their current bullets/logos/etc".
-    - "what's the grayed out button next to "All" in the graph, all the way on the right?" It's Reset, for the zoom and pan.
-      Label it, or show it only when it does something, without the other buttons moving.
+    - "what's the grayed out button next to "All" in the graph, all the way on the right?" It's Reset, for the zoom and pan:
+      "very confusing that's what it is". To fix: a "Reset zoom" label instead of the icon alone,
+      shown only while the graph is zoomed or panned, in a place kept for it so the other buttons don't move.
+      Clearing a selected time gets its own X by that time, instead of this button turning into it.
 77. The map:
     - "only blue for the speed on the map is bad, it's really hard to read": more than one hue, readable over the map, its tracks, and the line colors, light and dark.
     - "tapping on the map on the line is good and shows you there. but dragging should also work once you've tapped on it":
