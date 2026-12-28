@@ -69,7 +69,7 @@ internal class GraphDrawing(
                 ink.copy(alpha = if (i == 0) 0.25f else 0.10f),
                 Offset(left, gy), Offset(edge, gy), 1.dp.toPx(),
             )
-            if (h < 2 * labelHeight && i == 0 && signed) continue
+            if (i == 0 && h < labelHeight * (if (signed) 2 else 1)) continue
             val label = text.measure(if (scale.step >= 1) "%.0f".format(v) else "%.1f".format(v), style)
             drawText(label, topLeft = Offset(left - 7.dp.toPx() - label.size.width, gy - label.size.height / 2f))
         }
@@ -89,14 +89,15 @@ internal class GraphDrawing(
                     color.copy(alpha = 0.14f), Offset(opened, top), Size(closed - opened, h),
                 )
             }
-            if (!stopRow || startX < next) continue
+            if (!stopRow || endX < next) continue
             val station = stop.station ?: "Stop"
             val name = text.measure(station, style)
             val duration = text.measure("$station · ${clockDuration((until - stop.stoppedNs) / 1e9)}", style)
-            val label = if (startX + duration.size.width <= edge) duration else name
-            if (startX + label.size.width <= edge) {
-                drawText(label, topLeft = Offset(startX, 0f))
-                next = startX + label.size.width + 8.dp.toPx()
+            val label = if (next <= edge - duration.size.width) duration else name
+            if (next <= edge - label.size.width) {
+                val labelX = ((startX + endX - label.size.width) / 2).coerceIn(next, edge - label.size.width)
+                drawText(label, topLeft = Offset(labelX, 0f))
+                next = labelX + label.size.width + 8.dp.toPx()
             }
         }
 
@@ -105,12 +106,12 @@ internal class GraphDrawing(
         for (mark in taps) {
             val tx = x(mark.ns)
             drawLine(tap.copy(alpha = 0.3f), Offset(tx, top), Offset(tx, bottom), 1.dp.toPx())
-            drawCircle(tap, 2.dp.toPx(), Offset(tx, bottom))
             if (!tapRow || tx < next) continue
             val label = text.measure(mark.label, markStyle, maxLines = 1)
-            if (tx + label.size.width > edge) continue
-            drawText(label, topLeft = Offset(tx, size.height - label.size.height))
-            next = tx + label.size.width + 8.dp.toPx()
+            if (next > edge - label.size.width) continue
+            val labelX = (tx - label.size.width / 2f).coerceIn(next, edge - label.size.width)
+            drawText(label, topLeft = Offset(labelX, size.height - label.size.height))
+            next = labelX + label.size.width + 8.dp.toPx()
         }
 
         val line = Path()
@@ -146,12 +147,14 @@ internal class GraphDrawing(
             ),
         )
         drawPath(line, color, style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+        // Most door taps are at zero speed, so the trace would cover their markers.
+        for (mark in taps) drawCircle(tap, 2.5.dp.toPx(), Offset(x(mark.ns), bottom))
 
         val marker = if (cursor != null) {
             drawLine(ink.copy(alpha = 0.65f), Offset(x(cursor), top), Offset(x(cursor), bottom), 1.25.dp.toPx())
             samples.sampleNear(cursor)?.let {
                 val v = if (signed) Units.accel(it.accelMps2) else Units.speed(it.speedMps)
-                if (v.isFinite()) Offset(x(it.elapsedRealtimeNs), y(v)) else null
+                if (v.isFinite()) Offset(x(cursor), y(v)) else null
             }
         } else {
             previous
@@ -194,14 +197,15 @@ internal class GraphDrawing(
         } else {
             clock.ticks(startMs, endMs, count.toUInt())
         }
-        var next = 0f
+        val inset = minOf(12.dp.toPx(), size.width / 2)
+        var next = inset
         for (ms in times) {
             val tx = x((ms - offset) * 1_000_000)
             val label = text.measure(if (seconds) clock.time(ms) else clock.timeHm(ms), style)
-            val lx = (tx - label.size.width / 2f).coerceIn(0f, maxOf(0f, size.width - label.size.width))
+            val lx = (tx - label.size.width / 2f).coerceIn(inset, maxOf(inset, size.width - inset - label.size.width))
             if (lx < next) continue
             drawLine(ink.copy(alpha = 0.25f), Offset(tx, 0f), Offset(tx, 3.dp.toPx()), 1.dp.toPx())
-            drawText(label, topLeft = Offset(lx, size.height - label.size.height))
+            drawText(label, topLeft = Offset(lx, 4.dp.toPx()))
             next = lx + label.size.width + 6.dp.toPx()
         }
     }

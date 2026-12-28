@@ -45,9 +45,27 @@ internal data class GraphRange(val start: Long, val end: Long) {
 /** Don't report the speed at one end of a gap as if it were measured in the middle. */
 internal fun List<LiveSeries.Sample>.sampleNear(ns: Long): LiveSeries.Sample? {
     val index = firstIndexAtOrAfter(ns) { it.elapsedRealtimeNs }
-    return listOfNotNull(getOrNull(index - 1), getOrNull(index))
-        .minByOrNull { abs(it.elapsedRealtimeNs - ns) }
-        ?.takeIf { abs(it.elapsedRealtimeNs - ns) <= GAP_NS / 2 }
+    val before = getOrNull(index - 1)
+    val after = getOrNull(index)
+    val nearest = when {
+        before == null -> after
+        after == null -> before
+        ns - before.elapsedRealtimeNs <= after.elapsedRealtimeNs - ns -> before
+        else -> after
+    }
+    return nearest?.takeIf { abs(it.elapsedRealtimeNs - ns) <= GAP_NS / 2 }
+}
+
+/** A distant tap on an hours-long graph must not pull the cursor minutes away from the finger. */
+internal fun inspectTime(
+    ns: Long,
+    samples: List<LiveSeries.Sample>,
+    taps: List<TapMark>,
+    snapNs: Long,
+): Long {
+    val tap = taps.minByOrNull { abs(it.ns - ns) }
+    if (tap != null && abs(tap.ns - ns) <= minOf(snapNs, GAP_NS)) return tap.ns
+    return samples.sampleNear(ns)?.elapsedRealtimeNs ?: ns
 }
 
 internal data class PlotPoint(val ns: Long, val value: Double, val startsLine: Boolean)

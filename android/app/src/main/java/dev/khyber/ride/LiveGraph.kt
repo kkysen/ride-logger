@@ -3,8 +3,13 @@ package dev.khyber.ride
 import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculateCentroidSize
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -34,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
@@ -63,7 +69,7 @@ private val ranges = listOf("last 5 minutes", "last 15 minutes", "last hour", "w
 private const val FOLLOW = -1L
 
 @Composable
-fun LiveGraphPanel(compact: Boolean) {
+fun LiveGraphPanel(compact: Boolean, showTaps: Boolean = true) {
     val samples by LiveSeries.samples.collectAsStateWithLifecycle()
     val stops by LiveSeries.stops.collectAsStateWithLifecycle()
     val timeline by LiveSeries.timeline.collectAsStateWithLifecycle()
@@ -78,7 +84,7 @@ fun LiveGraphPanel(compact: Boolean) {
     val offset = remember(state.recording, state.sessionId) {
         if (state.recording) null else System.currentTimeMillis() - SystemClock.elapsedRealtime()
     }
-    SpeedGraphPanel(samples, stops, timeline, offset, rememberLiveClock(), compact, taps)
+    SpeedGraphPanel(samples, stops, timeline, offset, rememberLiveClock(), compact, if (showTaps) taps else emptyList())
 }
 
 /** A speed graph on the recorder, with acceleration, ride segments, and range controls when expanded. */
@@ -108,6 +114,8 @@ fun SpeedGraphPanel(
     var zoomedSpan by rememberSaveable(compact) { mutableLongStateOf(0) }
     var pinnedEnd by rememberSaveable(compact) { mutableLongStateOf(FOLLOW) }
     var cursor by rememberSaveable(compact) { mutableLongStateOf(FOLLOW) }
+    var heldEnd by rememberSaveable(compact) { mutableLongStateOf(FOLLOW) }
+    var heldSpan by rememberSaveable(compact) { mutableLongStateOf(0) }
     fun reset() {
         zoomedSpan = 0
         pinnedEnd = FOLLOW
@@ -118,7 +126,8 @@ fun SpeedGraphPanel(
     val offset = pastClockOffsetMs ?: (System.currentTimeMillis() - now / 1_000_000)
     val end = if (pastClockOffsetMs == null) maxOf(now, samples.last().elapsedRealtimeNs) else samples.last().elapsedRealtimeNs
     val ride = GraphRange(samples.first().elapsedRealtimeNs, end)
-    val range = ride.showing(zoomedSpan.takeIf { it > 0 } ?: durations[window], pinnedEnd.takeUnless { it == FOLLOW })
+    val viewport = ride.showing(zoomedSpan.takeIf { it > 0 } ?: durations[window], pinnedEnd.takeUnless { it == FOLLOW })
+    val range = if (cursor == FOLLOW) viewport else ride.showing(heldSpan, heldEnd)
     val visible = range.samplesIn(samples)
     val shownStops = stops.filter { (it.departedNs ?: it.leftNs ?: end) >= range.start && it.stoppedNs <= range.end }
     val shownTaps = taps.filter { it.ns in range.start..range.end }
@@ -135,7 +144,7 @@ fun SpeedGraphPanel(
     val text = rememberTextMeasurer()
     val density = LocalDensity.current
     val axisStyle = TextStyle(color = colors.onSurfaceVariant, fontSize = 11.sp, fontFeatureSettings = "tnum")
-    val axisHeight = with(density) { text.measure("0", axisStyle).size.height.toDp() + 6.dp }
+    val axisHeight = with(density) { text.measure("0", axisStyle).size.height.toDp() + 10.dp }
     val graph = GraphDrawing(
         range, text, axisStyle, shownStops, shownTaps, end, selected,
         colors.onSurface, if (colors.surface.luminance() > 0.5f) Color(0xFF913990) else Color(0xFFF3A5F1),
@@ -145,72 +154,116 @@ fun SpeedGraphPanel(
 
     val view = LocalView.current
     fun inspect(ns: Long) {
-        pinnedEnd = range.end
-        zoomedSpan = range.span
+        // Closing the cursor returns to the same pan and zoom, or resumes following the live edge.
+        heldEnd = range.end
+        heldSpan = range.span
         cursor = ns
     }
+    fun clear() {
+        cursor = FOLLOW
+    }
+    val dragToInspect = selected != null || range == ride || (compact && zoomedSpan == 0L)
     // A pointer gesture can last through many live updates. Read the latest geometry without restarting it.
     val tap by rememberUpdatedState { x: Float, width: Int ->
         val ns = range.timeAt(graph.fraction(x, width))
         view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
-        if (selected != null && abs(selected - ns) <= range.span / 40) {
-            reset()
+        if (selected != null && abs(selected - ns) <= minOf(range.span / 40, 5_000_000_000L)) {
+            clear()
         } else {
-            val near = shownTaps.minByOrNull { abs(it.ns - ns) }?.takeIf { abs(it.ns - ns) <= range.span / 50 }
-            inspect(near?.ns ?: visible.sampleNear(ns)?.elapsedRealtimeNs ?: ns)
+            inspect(inspectTime(ns, visible, shownTaps, range.span / 50))
         }
     }
-    val transform by rememberUpdatedState { x: Float, dx: Float, zoom: Float, width: Int ->
-        val position = graph.fraction(x, width)
-        if (zoom == 1f && (selected != null || range == ride || compact)) {
-            inspect(range.timeAt(graph.fraction(x + dx, width)))
+    val transform by rememberUpdatedState { previous: GraphRange?, x: Float, dx: Float, zoom: Float, width: Int, multi: Boolean ->
+        val current = previous ?: range
+        if (!multi && dragToInspect) {
+            val ns = current.timeAt(graph.fraction(x + dx, width))
+            inspect(inspectTime(ns, visible, shownTaps, current.span / 100))
+            current
         } else {
-            val moved = range.transform(ride, position, dx / graph.plotWidth(width), zoom.toDouble())
+            val moved = current.transform(ride, graph.fraction(x, width), dx / graph.plotWidth(width), zoom.toDouble())
             zoomedSpan = moved.span
             pinnedEnd = if (moved.end == ride.end) FOLLOW else moved.end
-            cursor = FOLLOW
+            clear()
+            moved
         }
     }
     val gestures = Modifier
         .pointerInput(Unit) {
-            detectTapGestures(onTap = { tap(it.x, size.width) }, onDoubleTap = { reset() })
+            detectTapGestures(onTap = { tap(it.x, size.width) }, onDoubleTap = {
+                view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                reset()
+            })
         }
         .pointerInput(Unit) {
-            detectTransformGestures { centroid, pan, zoom, _ ->
-                transform(centroid.x, pan.x, zoom, size.width)
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false)
+                var multi = false
+                var pan = Offset.Zero
+                var zoom = 1f
+                var current: GraphRange? = null
+                do {
+                    val event = awaitPointerEvent()
+                    if (event.changes.any { it.isConsumed }) break
+                    val fingers = event.changes.count { it.pressed && it.previousPressed }
+                    if (fingers == 0 || (multi && fingers < 2)) break
+                    multi = fingers >= 2
+                    pan += event.calculatePan()
+                    zoom *= event.calculateZoom()
+                    if (current == null) {
+                        // Leave vertical movement to the enclosing scroll view on short screens.
+                        val pinch = abs(1f - zoom) * event.calculateCentroidSize(useCurrent = false)
+                        if (maxOf(abs(pan.x), pinch) < viewConfiguration.touchSlop) continue
+                        if (!multi && abs(pan.y) > abs(pan.x)) break
+                    }
+                    // Keep the gesture's own viewport. Several motion events can arrive between frames.
+                    val x = event.calculateCentroid().x - pan.x
+                    current = transform(current, x, pan.x, zoom, size.width, multi)
+                    event.changes.forEach { it.consume() }
+                    pan = Offset.Zero
+                    zoom = 1f
+                } while (event.changes.any { it.pressed })
             }
         }
     val inspectable = gestures.semantics {
         contentDescription = "Speed $speed · Acceleration $acceleration · $timeText" + (details?.let { " · $it" } ?: "")
         progressBarRangeInfo = ProgressBarRangeInfo(range.fraction(time).toFloat(), 0f..1f)
         setProgress {
-            inspect(range.timeAt(it.toDouble()))
+            val ns = range.timeAt(it.toDouble())
+            inspect(inspectTime(ns, visible, shownTaps, 0))
             true
         }
     }
     BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {
         val room = maxHeight
         val spacious = room >= 405.dp
-        val minHeight = if (compact) 0.dp else 220.dp + axisHeight * 4
+        val minHeight = if (compact) 0.dp else 112.dp + axisHeight * 6
         val scroll = if (room < minHeight) Modifier.verticalScroll(rememberScrollState()) else Modifier
         Column(Modifier.fillMaxWidth().then(scroll).height(maxOf(room, minHeight))) {
             if (!compact) {
-                RangePicker(window, zoomedSpan > 0 || pinnedEnd != FOLLOW, selected != null, {
-                    reset()
-                    window = it
-                }, ::reset)
-                if (room >= minHeight || selected != null) {
+                val showHint = room >= minHeight + axisHeight * 2
+                if (showHint || selected == null) {
+                    RangePicker(window, zoomedSpan > 0 || pinnedEnd != FOLLOW, selected != null, {
+                        reset()
+                        window = it
+                    }, { if (selected != null) clear() else reset() })
+                }
+                if (showHint || selected != null) {
                     Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 14.dp).height(axisHeight * 2),
+                        Modifier.fillMaxWidth().padding(horizontal = 14.dp).height(if (showHint) axisHeight * 2 else 48.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            if (selected == null) "Tap or drag to inspect" else details.orEmpty(),
+                            when {
+                                selected != null -> details.orEmpty()
+                                dragToInspect -> "Tap or drag to inspect"
+                                else -> "Pinch to zoom, drag to pan, double-tap to reset"
+                            },
                             Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant,
                         )
-                        Text(timeText, style = MaterialTheme.typography.labelMedium, color = colors.onSurface)
+                        Text(timeText, style = MaterialTheme.typography.labelMedium, color = colors.onSurface, maxLines = 1)
+                        if (!showHint) RideIconButton(RideIcon.Close, "Clear selected time", ::clear)
                     }
                 }
                 if (timeline.isNotEmpty() && spacious) {
@@ -232,7 +285,7 @@ fun SpeedGraphPanel(
                     graph.plot(this, visible, accelColor, signed = true, labels = false)
                 }
             }
-            if (room > axisHeight * 2) {
+            if (room > axisHeight * 3) {
                 Canvas(Modifier.fillMaxWidth().height(axisHeight).then(gestures)) {
                     graph.timeAxis(this, clock, offset)
                 }
@@ -249,7 +302,7 @@ fun SpeedGraphPanel(
                         Text(speed, style = MaterialTheme.typography.labelLarge, color = colors.primary)
                         Text(timeText, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
                     }
-                    RideIconButton(RideIcon.Close, "Clear selected time", ::reset)
+                    RideIconButton(RideIcon.Close, "Clear selected time", ::clear)
                 }
             }
         }
@@ -267,7 +320,7 @@ private fun RangePicker(window: Int, changed: Boolean, selected: Boolean, onPick
         Surface(Modifier.weight(1f), shape = RoundedCornerShape(14.dp), color = colors.surfaceContainer) {
             Row(Modifier.selectableGroup().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 labels.forEachIndexed { index, label ->
-                    val active = index == window
+                    val active = index == window && !changed
                     Box(
                         Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(12.dp))
                             .selectable(active, role = Role.Tab, onClick = hapticClick { onPick(index) })
@@ -292,7 +345,7 @@ private fun RangePicker(window: Int, changed: Boolean, selected: Boolean, onPick
             if (selected) RideIcon.Close else RideIcon.Fit,
             if (selected) "Clear selected time" else "Reset",
             reset,
-            enabled = changed,
+            enabled = changed || selected,
         )
     }
 }
@@ -305,10 +358,13 @@ private fun PlotHeading(label: String, value: String, color: Color, hint: String
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(label, style = MaterialTheme.typography.labelLarge, color = color, maxLines = 1)
-        Text(hint.orEmpty(), Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(value, style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
-            color = color, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+            if (hint != null) {
+                Text(hint, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        FittedText(value, 16.sp, color = color, weight = FontWeight.SemiBold)
     }
 }
 

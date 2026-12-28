@@ -52,6 +52,16 @@ class GraphRangeTest {
     }
 
     @Test
+    fun cursorSnapsToNearbyTapsAndSamplesOnly() {
+        val samples = listOf(sample(0, 5.0), sample(1, 5.0), sample(120, 6.0))
+        val event = TapMark(2 * second, 2000, "Doors closed")
+        val taps = listOf(event)
+        assertEquals(event.ns, inspectTime(second, samples, taps, 2 * second))
+        assertEquals(second, inspectTime(second + second / 3, samples, taps, second / 2))
+        assertEquals(60 * second, inspectTime(60 * second, samples, taps, hour / 50))
+    }
+
+    @Test
     fun aLongRideKeepsItsPeaksAndEndpointsWithoutInventingGaps() {
         val samples = List(18_001) { sample(it, if (it == 5160) 60.0 else 1.0) }
         val points = envelope(samples, { it.speedMps }, GraphRange(0, hour * 5), 300)
