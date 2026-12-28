@@ -53,6 +53,22 @@ class MapCameraTest {
     }
 
     @Test
+    fun draggingStaysOnThePassTheFingerIsOn() {
+        // East, then back west 30 m north of it.
+        val out = List(50) { point(it + 1L, 40.0, -74.0 + it * 0.0002) }
+        val back = List(50) { point(it + 51L, 40.0003, -73.9902 - it * 0.0002) }
+        val path = out + back
+        val zoom = 15.0
+        fun drag(from: Int, lat: Double, lon: Double) = path.indexOfPoint(draggedAlong(path, from, MapCamera(lat, lon, zoom)))
+        assertEquals(13, drag(10, 40.00005, -74.0 + 13 * 0.0002))
+        // Nearer the way back by now, but the point came from the way out.
+        assertEquals(13, drag(10, 40.0002, -74.0 + 13 * 0.0002))
+        // Around the end, it goes over to the way back.
+        assertEquals(52, drag(48, 40.0003, -73.9902 - 2 * 0.0002))
+        assertEquals(10, drag(10, 40.0, -74.0 + 10 * 0.0002))
+    }
+
+    @Test
     fun gapsAreNotTappableButALineOverTheDateLineIs() {
         val gap = listOf(point(1, 40.0, -74.0), point(2, 40.0, -73.99, starts = true))
         assertNull(selectionAt(MapCamera(40.0, -73.995, FOLLOW_ZOOM), listOf(gap), emptyList()))

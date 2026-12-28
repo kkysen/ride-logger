@@ -163,6 +163,9 @@ internal fun routeSource(underground: Boolean, chunk: Int): String = (if (underg
 internal const val GPS_SOURCE = "gps-fixes"
 internal const val PINS_SOURCE = "pins"
 
+/** The arrow along the ride (see [directionArrow]). */
+internal const val DIRECTION_ICON = "direction"
+
 /** The recorded ride, outlined, over everything else. */
 private fun routeLayers(c: MapColors): List<JsonObject> {
     fun sources(underground: Boolean) = List(ROUTE_CHUNKS) { routeSource(underground, it) }
@@ -177,6 +180,15 @@ private fun routeLayers(c: MapColors): List<JsonObject> {
     return lines(sources(true) + sources(false), "gap", "butt", """"line-color":"${c.gap}","line-width":2,"line-dasharray":[2.5,2.5]""") +
         lines(sources(true), "casing", "round", casing) + lines(sources(true), "speed", "round", speed) +
         lines(sources(false), "casing", "round", casing) + lines(sources(false), "speed", "round", speed) +
+        // Which way the ride went: its points are in time order.
+        (sources(true) + sources(false)).map {
+            json(
+                """{"id":"direction-$it","type":"symbol","source":"$it","filter":["==",["get","kind"],"casing"],
+                "layout":{"symbol-placement":"line","symbol-spacing":["interpolate",["linear"],["zoom"],10,60,15,110],
+                "icon-image":"$DIRECTION_ICON","icon-size":1.25,"icon-rotation-alignment":"map","icon-keep-upright":false,
+                "icon-allow-overlap":true,"icon-ignore-placement":true}}""",
+            )
+        } +
         json(
             """{"id":"$GPS_SOURCE","type":"line","source":"$GPS_SOURCE","layout":{"line-join":"round","line-cap":"round"},
             "paint":{"line-color":"${c.gps}","line-width":1.5}}""",

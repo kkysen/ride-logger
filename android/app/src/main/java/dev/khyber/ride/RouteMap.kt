@@ -3,12 +3,20 @@ package dev.khyber.ride
 import android.content.ComponentCallbacks
 import android.content.Context
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PointF
+import android.util.DisplayMetrics
 import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
 import android.view.View
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import kotlin.math.hypot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -137,6 +145,7 @@ private class MapLibreRouteMap(
         view.addOnStyleImageMissingListener { id ->
             guard {
                 val loaded = style ?: return@guard
+                if (id == DIRECTION_ICON) loaded.addImage(id, directionArrow())
                 StationLabel.fromIcon(id)?.let { loaded.addImage(id, it.bitmap(styleDark == true)) }
             }
         }
@@ -199,6 +208,7 @@ private class MapLibreRouteMap(
         ready.addOnCameraIdleListener {
             guard { if (!released) ready.camera()?.let(callbacks.onCamera) }
         }
+        view.setOnTouchListener { _, event -> Health.guard("map") { drag(event) } ?: false }
         ready.addOnMapClickListener { at ->
             guard { select(at, ready.cameraPosition.zoom) }
             true
@@ -227,6 +237,39 @@ private class MapLibreRouteMap(
         val hit = selectionAt(MapCamera(at.latitude, at.longitude, zoom), shown.paths, shown.taps)
         if (hit != null) view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
         callbacks.onSelect(hit)
+    }
+
+    private var dragging = false
+
+    /** Moves the selected point along the path with a finger put on it. The map gets every other touch. */
+    private fun drag(event: MotionEvent): Boolean {
+        val shown = frame
+        val ready = map
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                val at = shown?.selected?.takeIf { it.tap == null }?.point ?: return false
+                val pixel = ready?.projection?.toScreenLocation(LatLng(at.lat, at.lon)) ?: return false
+                val reach = GRAB_DP * view.resources.displayMetrics.density
+                dragging = hypot(event.x - pixel.x, event.y - pixel.y) <= reach
+                if (dragging) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            }
+            MotionEvent.ACTION_MOVE -> if (dragging && shown != null && ready != null) {
+                val from = shown.selected?.point
+                val path = from?.let { p -> shown.paths.firstOrNull { it.indexOfPoint(p) != null } }
+                val index = from?.let { path?.indexOfPoint(it) }
+                if (path != null && index != null) {
+                    val finger = ready.projection.fromScreenLocation(PointF(event.x, event.y))
+                    val camera = MapCamera(finger.latitude, finger.longitude, ready.cameraPosition.zoom)
+                    val to = draggedAlong(path, index, camera)
+                    if (to !== from) callbacks.onSelect(MapSelection(to))
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (dragging) {
+                dragging = false
+                return true
+            }
+        }
+        return dragging
     }
 
     private var loading: kotlinx.coroutines.Job? = null
@@ -309,6 +352,32 @@ private class MapLibreRouteMap(
     }
 
     private fun MapCamera.position() = CameraPosition.Builder().target(LatLng(lat, lon)).zoom(zoom).build()
+}
+
+/** Pointing right, as MapLibre turns it along the line: light with a dark edge, to show over every speed's color. */
+private fun directionArrow(): Bitmap {
+    val bitmap = Bitmap.createBitmap(28, 32, Bitmap.Config.ARGB_8888)
+    bitmap.density = DisplayMetrics.DENSITY_XHIGH
+    val arrow = Path().apply {
+        moveTo(5f, 5f)
+        lineTo(24f, 16f)
+        lineTo(5f, 27f)
+        lineTo(10f, 16f)
+        close()
+    }
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        strokeJoin = Paint.Join.ROUND
+        strokeWidth = 5f
+        style = Paint.Style.FILL_AND_STROKE
+        color = 0xff142f52.toInt()
+    }
+    Canvas(bitmap).apply {
+        drawPath(arrow, paint)
+        paint.style = Paint.Style.FILL
+        paint.color = Color.WHITE
+        drawPath(arrow, paint)
+    }
+    return bitmap
 }
 
 /** What one loaded style shows of the ride, so that only what changed is sent to it. */

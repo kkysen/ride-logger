@@ -106,3 +106,39 @@ internal fun selectionAt(
     }
     return test.result?.let { MapSelection(it) }
 }
+
+/** A finger this near (dp) the selected point takes hold of it. */
+internal const val GRAB_DP = 32f
+
+/** Where in a path, in time order, a point of it is. */
+internal fun List<LiveTrack.Point>.indexOfPoint(p: LiveTrack.Point): Int? =
+    firstIndexAtOrAfter(p.elapsedRealtimeNs) { it.elapsedRealtimeNs }.takeIf { getOrNull(it)?.elapsedRealtimeNs == p.elapsedRealtimeNs }
+
+/**
+ * The point a selected one at [index] is dragged to by a finger at the center of [finger]: the nearest,
+ * but only as far along the path as the finger could mean, so where a path crosses itself or comes back,
+ * the point stays on its own pass.
+ */
+internal fun draggedAlong(path: List<LiveTrack.Point>, index: Int, finger: MapCamera): LiveTrack.Point {
+    fun away(p: LiveTrack.Point) = hypot(finger.rightDp(p), finger.belowDp(p))
+    var best = path[index]
+    var nearest = away(best)
+    val reach = nearest * 3 + 40
+    for (step in listOf(-1, 1)) {
+        var along = 0.0
+        var i = index
+        while (true) {
+            val a = path[i]
+            val b = path.getOrNull(i + step) ?: break
+            along += hypot(finger.rightDp(b) - finger.rightDp(a), finger.belowDp(b) - finger.belowDp(a))
+            if (along > reach) break
+            i += step
+            val d = away(b)
+            if (d < nearest) {
+                nearest = d
+                best = b
+            }
+        }
+    }
+    return best
+}

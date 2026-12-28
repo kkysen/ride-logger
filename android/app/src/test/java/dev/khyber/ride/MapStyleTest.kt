@@ -36,7 +36,7 @@ class MapStyleTest {
     @Test
     fun theRideIsOverTheNamesAndTheRailwaysAreUnderThem() {
         val layers = style(false).layers()
-        val names = layers.withIndex().filter { it.value.get("type").asString == "symbol" }.map { it.index }
+        val names = layers.withIndex().filter { it.value.get("type").asString == "symbol" && !it.value.id().startsWith("direction-") }.map { it.index }
         val ride = layers.indexOfFirst { it.get("source")?.asString == routeSource(true, 0) }
         assertTrue(names.max() < ride)
         for (id in listOf("tiles-rail", "tiles-transit", "bundled-rail", "bundled-corridor")) {
@@ -73,7 +73,7 @@ class MapStyleTest {
         assertEquals(light.map { it.id() }, dark.map { it.id() })
         for ((a, b) in light zip dark) {
             // The ride and the lines' colors are the same in both.
-            if (a.id() == "bundled-name" || a.id() == "bundled-corridor" || a.id() == PINS_SOURCE || a.id().startsWith("route-") || a.id().startsWith("underground-")) continue
+            if (a.id().startsWith("direction-") || a.id() == "bundled-name" || a.id() == "bundled-corridor" || a.id() == PINS_SOURCE || a.id().startsWith("route-") || a.id().startsWith("underground-")) continue
             assertTrue(a.id(), a.get("paint") != b.get("paint"))
         }
     }
