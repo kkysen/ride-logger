@@ -519,6 +519,8 @@ impl Pending {
 /// A fix surely moving from this long before to this long after (s) a stop says it wasn't one
 /// (see [`Fusion::moving_by_gnss`]). Any longer before, a train braking for it still moves.
 const MOVING_FIX_NEAR_S: (f64, f64) = (0.5, 1.5);
+/// Over this, less two sigmas, is faster than the rider runs (15 mph).
+const RIDING_FIX_MPS: f64 = 6.7;
 /// The sigma (m/s) of a fix's speed that comes without one.
 const UNKNOWN_SPEED_SIGMA_MPS: f64 = 2.0;
 
@@ -978,6 +980,8 @@ pub struct Fusion {
     stop_detector: StopDetector,
     train_stops: Vec<(train_stops::Stop, Option<&'static Station>, bool)>,
     departures: Vec<i64>,
+    /// When GNSS had the rider faster than on foot, at over [`RIDING_FIX_MPS`].
+    riding_fixes: Vec<i64>,
     /// When GNSS was sure the train moved (see [`Self::moving_by_gnss`]).
     moving_fixes: Vec<i64>,
     /// Since when GNSS has had it standing, and whether that's been found a stop (see [`Self::stop_by_gnss`]).
@@ -1134,6 +1138,7 @@ impl Fusion {
             stop_detector: StopDetector::new(),
             train_stops: Vec::new(),
             departures: Vec::new(),
+            riding_fixes: Vec::new(),
             moving_fixes: Vec::new(),
             gnss_stand: None,
             starts: Vec::new(),
@@ -2894,6 +2899,11 @@ impl Fusion {
                 .is_some_and(|v| surely_moving(v, f.speed_sigma.unwrap_or(UNKNOWN_SPEED_SIGMA_MPS)))
         {
             self.moving_fixes.push(t_ns);
+            if f.speed.is_some_and(|v| {
+                v - 2.0 * f.speed_sigma.unwrap_or(UNKNOWN_SPEED_SIGMA_MPS) > RIDING_FIX_MPS
+            }) {
+                self.riding_fixes.push(t_ns);
+            }
         }
         if let Pending::Fix(f) = &input {
             self.stop_by_gnss(t_ns, f);
@@ -2922,6 +2932,7 @@ impl Fusion {
                     &self.step_windows,
                     &self.train_stops,
                     &self.departures,
+                    &self.riding_fixes,
                     t_ns,
                 )
             {
@@ -2970,8 +2981,13 @@ impl Fusion {
                 train_stops::Event::Eased(at) => self.eased_ns = Some(at),
                 train_stops::Event::Departed(at) => {
                     if self.context.in_subway
-                        && let Some(stop) =
-                            missed_stop(&self.step_windows, &self.train_stops, &self.departures, at)
+                        && let Some(stop) = missed_stop(
+                            &self.step_windows,
+                            &self.train_stops,
+                            &self.departures,
+                            &self.riding_fixes,
+                            at,
+                        )
                     {
                         let station = self.station_now(stop.t_ns);
                         self.train_stops.push((stop, station, true));
@@ -3562,18 +3578,23 @@ impl Fusion {
             let station = self
                 .station_at(self.standing_at(from))
                 .map(|s| stations::on_lines(s, &self.riding_lines(from)));
-            self.train_stops.push((
-                train_stops::Stop {
-                    t_ns: from,
-                    score: MISSED_STOP_SCORE,
-                    braking_since_ns: from,
-                    turn_rad_s: 0.0,
-                    turn_held_rad_s: 0.0,
-                    moving: false,
-                },
-                station,
-                true,
-            ));
+            let stop = train_stops::Stop {
+                t_ns: from,
+                score: MISSED_STOP_SCORE,
+                braking_since_ns: from,
+                turn_rad_s: 0.0,
+                turn_held_rad_s: 0.0,
+                moving: false,
+            };
+            // One guessed from the rider walking off soon after is this one, dated less well
+            // (Delancey St, Thu Nov 5, 10:06 pm, listed twice 11 s apart).
+            match self.stop_put_near(from) {
+                Some(k) => {
+                    let named = self.train_stops[k].1;
+                    self.train_stops[k] = (stop, station.or(named), true);
+                }
+                None => self.train_stops.push((stop, station, true)),
+            }
         }
     }
 
@@ -5655,6 +5676,7 @@ fn missed_stop(
     step_windows: &[(i64, bool)],
     train_stops: &[(train_stops::Stop, Option<&'static Station>, bool)],
     departures: &[i64],
+    riding_fixes: &[i64],
     departure: i64,
 ) -> Option<train_stops::Stop> {
     let s_ns = |s: f64| (s * 1e9) as i64;
@@ -5676,7 +5698,14 @@ fn missed_stop(
     let rode_from = departures[..departures.partition_point(|&d| d < walk_start)]
         .last()
         .copied()
-        .filter(|&d| d > walk_start - s_ns(RECORD_MAX_DWELL_S))?;
+        .filter(|&d| d > walk_start - s_ns(RECORD_MAX_DWELL_S))
+        // Or GNSS had it riding: E 180 St to Gun Hill Rd took 6:14 (Tue Oct 27, 10:04 pm).
+        .or_else(|| {
+            riding_fixes[..riding_fixes.partition_point(|&t| t < walk_start)]
+                .last()
+                .copied()
+                .filter(|&t| t > walk_start - s_ns(MISSED_STOP_LOOKBACK_S))
+        })?;
     // Stops are in the order found, a missed one at most a dwell and a walk after its time: those found since.
     let from = rode_from.min(walk_start - s_ns(MISSED_STOP_LOOKBACK_S));
     let found = recent(
@@ -6609,7 +6638,7 @@ mod tests {
         w.iter_mut()
             .filter(|(t, _)| *t == 196 * S || *t == 200 * S)
             .for_each(|(_, s)| *s = true);
-        let found = missed_stop(&w, &[], &[30 * S], 210 * S).unwrap();
+        let found = missed_stop(&w, &[], &[30 * S], &[], 210 * S).unwrap();
         assert_eq!(found.t_ns, 94 * S);
         assert_eq!(found.score, MISSED_STOP_SCORE);
         let r = stop_records(&[(found, None, true)], &[], &[210 * S], &w, &[], &[]);
@@ -6617,12 +6646,15 @@ mod tests {
         assert_eq!(r[0].boarded_ns, Some(200 * S));
         assert!(r[0].rider_left());
         // Not when the stop was found, nor for a short walk along the train.
-        assert_eq!(missed_stop(&w, &[stop(90)], &[30 * S], 210 * S), None);
+        assert_eq!(missed_stop(&w, &[stop(90)], &[30 * S], &[], 210 * S), None);
         // Nor walking into the station to board: no ride before the walk, or a stop after the last departure.
-        assert_eq!(missed_stop(&w, &[], &[], 210 * S), None);
-        assert_eq!(missed_stop(&w, &[stop(50)], &[30 * S], 210 * S), None);
+        assert_eq!(missed_stop(&w, &[], &[], &[], 210 * S), None);
+        // Unless GNSS had it riding a minute before at most.
+        assert_eq!(missed_stop(&w, &[], &[], &[80 * S], 210 * S), Some(found));
+        assert_eq!(missed_stop(&w, &[], &[], &[30 * S], 210 * S), None);
+        assert_eq!(missed_stop(&w, &[stop(50)], &[30 * S], &[], 210 * S), None);
         assert_eq!(
-            missed_stop(&windows(0, 300, 104..120), &[], &[30 * S], 210 * S),
+            missed_stop(&windows(0, 300, 104..120), &[], &[30 * S], &[], 210 * S),
             None
         );
     }
