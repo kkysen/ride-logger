@@ -1,0 +1,100 @@
+package dev.khyber.ride
+
+import android.content.Context
+import android.util.Log
+import java.io.File
+import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import uniffi.ride_ffi.RailRequest
+import uniffi.ride_ffi.keepRailAnswer
+import uniffi.ride_ffi.railRequests
+
+/**
+ * Downloads the stations and tracks around the ride while recording, outside New York (which the app has built in).
+ * Rust decides everything (`ride_fusion::world`): which squares of the map, what to ask the server, and what's kept,
+ * for later rides in the app's files, and with the ride in its `rail/`; this only does the HTTP requests.
+ * Without them the ride records the same, only with no stations named, so a failure is only tried again later.
+ */
+class RailFetcher(context: Context, private val sessionDir: File) {
+    private val kept = File(context.filesDir, "rail")
+    private val answers = context.cacheDir
+
+    @Volatile
+    private var running = true
+    private val thread = Thread({ loop() }, "rail-fetcher").apply {
+        isDaemon = true
+        start()
+    }
+
+    fun stop() {
+        running = false
+        thread.interrupt()
+    }
+
+    private fun loop() {
+        while (running) {
+            val position = LiveSpeed.lastPosition
+            val requests = position?.let { (lat, lon) ->
+                Health.guard("rail squares") { railRequests(sessionDir.path, kept.path, lat, lon) }
+            }
+            var failed = false
+            for (request in requests.orEmpty()) {
+                if (!running) return
+                if (Health.guard("rail download") { download(request) } != true) {
+                    failed = true
+                    break
+                }
+            }
+            try {
+                Thread.sleep(if (failed) RETRY_MS else CHECK_MS)
+            } catch (_: InterruptedException) {
+                return
+            }
+        }
+    }
+
+    /** False if the server can't be reached or is too busy: normal, so not a problem with recording. */
+    private fun download(request: RailRequest): Boolean {
+        val answer = File(answers, "${request.name}.json")
+        val connection = URL(request.url).openConnection() as HttpURLConnection
+        connection.connectTimeout = CONNECT_TIMEOUT_MS
+        connection.readTimeout = READ_TIMEOUT_MS
+        connection.doOutput = true
+        // The server turns away requests that don't say what app they're from.
+        connection.setRequestProperty("User-Agent", "ride-logger")
+        try {
+            connection.outputStream.use { it.write("data=${URLEncoder.encode(request.body, "UTF-8")}".toByteArray()) }
+            val status = connection.responseCode
+            if (status != HttpURLConnection.HTTP_OK) {
+                Log.i("RideLogger", "rail download: HTTP $status for ${request.name}")
+                return false
+            }
+            connection.inputStream.use { input -> answer.outputStream().use { input.copyTo(it) } }
+        } catch (e: IOException) {
+            answer.delete()
+            if (e !is InterruptedIOException || running) Log.i("RideLogger", "rail download: $e")
+            return false
+        } finally {
+            connection.disconnect()
+        }
+        try {
+            keepRailAnswer(sessionDir.path, kept.path, request, answer.path)
+        } finally {
+            answer.delete()
+        }
+        return true
+    }
+
+    private companion object {
+        const val CONNECT_TIMEOUT_MS = 30_000
+        /** The server works out the whole answer before sending any of it. */
+        const val READ_TIMEOUT_MS = 180_000
+        /** A train at 125 mph covers 2 km in this time, and the next square is asked for about 10 km ahead. */
+        const val CHECK_MS = 30_000L
+        /** The server is shared and free: not asked again too soon. */
+        const val RETRY_MS = 5 * 60_000L
+    }
+}

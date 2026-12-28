@@ -20,4 +20,5 @@ anyhow.workspace = true
 prost.workspace = true
 ride-fusion.workspace = true
 ride-gnss.workspace = true
+ride-rail.workspace = true
 ride-session.workspace = true

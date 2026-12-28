@@ -5,9 +5,11 @@
 //! so rides there read the same with its squares loaded as without.
 
 use std::collections::HashMap;
-use std::sync::{OnceLock, RwLock};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock, RwLock};
 
-use ride_rail::{Kind, Region};
+use anyhow::Context;
+use ride_rail::{Bounds, Kind, Region, Square};
 
 use crate::stations::{self, Station, meters};
 use crate::track::{self, Shape, TrackGrid};
@@ -112,12 +114,25 @@ pub(crate) fn world() -> &'static World {
     world.get_or_insert_with(|| kept(new_york()))
 }
 
-/// Sets the squares known besides New York's own data: all of them, already joined ([`ride_rail::join`]),
-/// in place of any loaded before.
-/// The ones before are never freed, so this is for once a ride or a new square, not for every fix.
-pub fn load(region: &Region) {
+/// The squares loaded so far.
+static LOADED: Mutex<Vec<Region>> = Mutex::new(Vec::new());
+
+/// Adds squares to those known, but for any already loaded.
+/// They're only ever added, so replaying a ride elsewhere doesn't take them from the one being recorded.
+/// The world before is never freed, so this is for when a square is new, not for every fix.
+pub fn load(regions: impl IntoIterator<Item = Region>) {
+    let mut loaded = LOADED.lock().unwrap_or_else(|e| e.into_inner());
+    let before = loaded.len();
+    for region in regions {
+        if !loaded.iter().any(|l| l.squares == region.squares) {
+            loaded.push(region);
+        }
+    }
+    if loaded.len() == before {
+        return;
+    }
     let mut world = new_york();
-    add(&mut world, region);
+    add(&mut world, &ride_rail::join(&loaded));
     *WORLD.write().unwrap_or_else(|e| e.into_inner()) = Some(kept(world));
 }
 
@@ -127,8 +142,109 @@ pub fn load_files<T: AsRef<[u8]>>(files: impl IntoIterator<Item = T>) -> anyhow:
         .into_iter()
         .map(|f| Region::decode(f.as_ref()))
         .collect::<anyhow::Result<Vec<_>>>()?;
-    load(&ride_rail::join(&regions));
+    load(regions);
     Ok(())
+}
+
+/// Where a session keeps the squares it was recorded with, relative to its directory.
+pub const SESSION_RAIL_DIR: &str = "rail";
+
+/// Loads the squares a session was recorded with. One that can't be read is left out, and returned as an error.
+pub fn load_session(session_dir: &Path) -> Vec<anyhow::Error> {
+    let Ok(dir) = std::fs::read_dir(session_dir.join(SESSION_RAIL_DIR)) else {
+        return Vec::new();
+    };
+    let mut paths: Vec<PathBuf> = dir
+        .filter_map(|f| Some(f.ok()?.path()))
+        .filter(|p| p.extension().is_some_and(|e| e == "bin"))
+        .collect();
+    paths.sort();
+    let (mut regions, mut errors) = (Vec::new(), Vec::new());
+    for path in paths {
+        match read(&path) {
+            Ok(region) => regions.push(region),
+            Err(e) => errors.push(e),
+        }
+    }
+    load(regions);
+    errors
+}
+
+fn read(path: &Path) -> anyhow::Result<Region> {
+    let file = std::fs::read(path).with_context(|| path.display().to_string())?;
+    Region::decode(&file).with_context(|| path.display().to_string())
+}
+
+/// How near its edge (degrees, about 10 km) the square next to a place's is wanted too.
+const NEXT_WITHIN_DEG: f64 = 0.1;
+
+/// The squares wanted around a place: none in New York, whose data is built in.
+fn wanted(at: (f64, f64)) -> Vec<Square> {
+    if stations::in_new_york(at) {
+        return Vec::new();
+    }
+    let mut squares = Square::covering(Bounds {
+        south: at.0 - NEXT_WITHIN_DEG,
+        west: at.1 - NEXT_WITHIN_DEG,
+        north: at.0 + NEXT_WITHIN_DEG,
+        east: at.1 + NEXT_WITHIN_DEG,
+    });
+    // The one the place is in first.
+    squares.sort_by_key(|s| !s.contains(at));
+    squares
+}
+
+/// Loads the squares around a place that `cache_dir` has, keeping a copy of each in the session for its replays,
+/// and returns those still to download: ask an Overpass server for [`ride_rail::overpass_query`],
+/// then give its answer to [`keep_answer`].
+pub fn load_near(
+    session_dir: &Path,
+    cache_dir: &Path,
+    at: (f64, f64),
+) -> anyhow::Result<Vec<Square>> {
+    let mut missing = Vec::new();
+    for square in wanted(at) {
+        let name = square.file_name();
+        if session_dir.join(SESSION_RAIL_DIR).join(&name).exists() {
+            continue;
+        }
+        // None yet, damaged, or of an older format: downloaded again.
+        match std::fs::read(cache_dir.join(&name)) {
+            Ok(file) if Region::decode(&file).is_ok() => {
+                keep_in_session(session_dir, &name, &file)?
+            }
+            _ => missing.push(square),
+        }
+    }
+    Ok(missing)
+}
+
+/// Builds a square's file from an Overpass server's answer, keeps it in `cache_dir` and the session, and loads it.
+pub fn keep_answer(
+    session_dir: &Path,
+    cache_dir: &Path,
+    square: Square,
+    answer: &Path,
+) -> anyhow::Result<()> {
+    let data = ride_rail::read_overpass(std::fs::File::open(answer)?)?;
+    let file = ride_rail::build(&data, square).0.encode()?;
+    write_whole(&cache_dir.join(square.file_name()), &file)?;
+    keep_in_session(session_dir, &square.file_name(), &file)
+}
+
+fn keep_in_session(session_dir: &Path, name: &str, file: &[u8]) -> anyhow::Result<()> {
+    load_files([file])?;
+    write_whole(&session_dir.join(SESSION_RAIL_DIR).join(name), file)
+}
+
+/// Writes beside and renames over, so a file is there whole or not at all.
+fn write_whole(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("bin.part");
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path).with_context(|| path.display().to_string())
 }
 
 fn new_york() -> World {

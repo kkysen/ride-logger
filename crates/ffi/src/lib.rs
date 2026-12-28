@@ -800,6 +800,67 @@ pub fn orbit_fetch_plan(session_dir: String, now_unix_ms: i64) -> Vec<Vec<OrbitF
     .collect()
 }
 
+/// A map square's rail data to download: send `body` to `url`, then [`keep_rail_answer`] the answer.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct RailRequest {
+    /// The square's file name, which tells it from others.
+    pub name: String,
+    /// A place in the square (degrees).
+    pub lat: f64,
+    pub lon: f64,
+    pub url: String,
+    /// The `data` field of the form to post.
+    pub body: String,
+}
+
+/// OpenStreetMap's public server for reading parts of the map.
+const OVERPASS_URL: &str = "https://overpass-api.de/api/interpreter";
+
+/// Loads the stations and tracks around a place that `cache_dir` has, and lists those to download
+/// (see `ride_fusion::world::load_near`): none in New York, which the app has built in.
+#[uniffi::export]
+pub fn rail_requests(
+    session_dir: String,
+    cache_dir: String,
+    lat: f64,
+    lon: f64,
+) -> Result<Vec<RailRequest>, RideError> {
+    let missing =
+        ride_fusion::world::load_near(session_dir.as_ref(), cache_dir.as_ref(), (lat, lon))?;
+    Ok(missing
+        .into_iter()
+        .map(|square| {
+            let b = square.bounds();
+            RailRequest {
+                name: square.file_name(),
+                lat: (b.south + b.north) / 2.0,
+                lon: (b.west + b.east) / 2.0,
+                url: OVERPASS_URL.to_string(),
+                body: ride_rail::overpass_query(square),
+            }
+        })
+        .collect())
+}
+
+/// Keeps and loads the square a [`RailRequest`] was for, from the server's answer in the file `answer`.
+#[uniffi::export]
+pub fn keep_rail_answer(
+    session_dir: String,
+    cache_dir: String,
+    request: RailRequest,
+    answer: String,
+) -> Result<(), RideError> {
+    let square = ride_rail::square_of(request.lat, request.lon)
+        .ok_or_else(|| anyhow::anyhow!("no such place: {}, {}", request.lat, request.lon))?;
+    ride_fusion::world::keep_answer(
+        session_dir.as_ref(),
+        cache_dir.as_ref(),
+        square,
+        answer.as_ref(),
+    )?;
+    Ok(())
+}
+
 /// How often to follow [`orbit_fetch_plan`] again while recording (ms): BKG updates its file every 15 minutes.
 #[uniffi::export]
 pub fn settle_ns() -> i64 {

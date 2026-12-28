@@ -1230,6 +1230,7 @@ dependencies = [
  "prost",
  "ride-fusion",
  "ride-gnss",
+ "ride-rail",
  "ride-session",
  "uniffi",
 ]
@@ -1244,6 +1245,7 @@ dependencies = [
  "ride-rail",
  "ride-session",
  "rustfft",
+ "tempfile",
 ]
 
 [[package]]

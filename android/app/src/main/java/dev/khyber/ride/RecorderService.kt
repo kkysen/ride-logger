@@ -46,6 +46,7 @@ class RecorderService : Service() {
     private var recordStreams: List<RecordStreamRecorder> = emptyList()
     private var gnssRecorder: GnssRecorder? = null
     private var orbitFetcher: OrbitFetcher? = null
+    private var railFetcher: RailFetcher? = null
     private var gtfsRtFetcher: GtfsRtFetcher? = null
     private var radioRecorder: RadioRecorder? = null
     private var bleRecorder: BleRecorder? = null
@@ -179,6 +180,7 @@ class RecorderService : Service() {
         LiveSeries.reset()
         LiveSpeed.start(this)
         orbitFetcher = Health.guard("orbits") { OrbitFetcher(dir) }
+        railFetcher = Health.guard("rail") { RailFetcher(this, dir) }
         if (transit != null) gtfsRtFetcher = Health.guard("gtfs-rt") { GtfsRtFetcher(this, transit) }
         recorders.forEach { r -> Health.guard("sensor ${r.name}") { r.start() } }
         Health.guard("gnss") { gnssRecorder?.start() }
@@ -256,6 +258,8 @@ class RecorderService : Service() {
         audioRecorder = null
         Health.guard("stop orbits") { orbitFetcher?.stop() }
         orbitFetcher = null
+        Health.guard("stop rail") { railFetcher?.stop() }
+        railFetcher = null
         Health.guard("stop gtfs-rt") { gtfsRtFetcher?.stop() }
         gtfsRtFetcher = null
         Health.guard("stop live speed") { LiveSpeed.stop() }

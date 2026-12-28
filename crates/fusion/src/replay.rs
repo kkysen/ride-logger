@@ -252,6 +252,9 @@ pub fn replay_with_hook(
     progress: &mut dyn FnMut(f64),
     on_status: &mut dyn FnMut(i64, &Fusion),
 ) -> anyhow::Result<Replay> {
+    for e in crate::world::load_session(&session.dir) {
+        eprintln!("left out a map square: {e:#}");
+    }
     // Every input is merged by time, at equal times in this order: the IMU, pressure, records, audio.
     // The big streams are read a chunk at a time as they're fed:
     // reading a long ride's whole streams and collecting their events first took over a gigabyte.

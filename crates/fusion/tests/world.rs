@@ -32,4 +32,30 @@ fn stations_and_track_outside_new_york() {
     // A damaged file leaves what's loaded as it is.
     assert!(world::load_files([b"RIDERAIL".to_vec()]).is_err());
     assert_eq!(at(39.9517, -75.1583).name, "11th Street");
+
+    // As the phone gets it: asked for in Philadelphia but not in New York, then kept, then not asked for again.
+    let dir = tempfile::tempdir().unwrap();
+    let (ride, cache) = (dir.path().join("ride"), dir.path().join("cache"));
+    let philadelphia = (39.7517, -75.2583);
+    assert_eq!(
+        world::load_near(&ride, &cache, (40.75, -73.98)).unwrap(),
+        []
+    );
+    assert_eq!(
+        world::load_near(&ride, &cache, philadelphia).unwrap(),
+        [square]
+    );
+    let answer = dir.path().join("answer.json");
+    std::fs::write(&answer, SEPTA).unwrap();
+    world::keep_answer(&ride, &cache, square, &answer).unwrap();
+    assert_eq!(world::load_near(&ride, &cache, philadelphia).unwrap(), []);
+    // The next ride takes it from the cache, and keeps its own copy to replay with.
+    let next = dir.path().join("next");
+    assert_eq!(world::load_near(&next, &cache, philadelphia).unwrap(), []);
+    assert!(
+        next.join(world::SESSION_RAIL_DIR)
+            .join(square.file_name())
+            .exists()
+    );
+    assert!(world::load_session(&next).is_empty());
 }
