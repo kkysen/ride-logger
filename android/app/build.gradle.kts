@@ -210,7 +210,9 @@ dependencies {
     implementation(libs.work.runtime)
     implementation(libs.protobuf.javalite)
     implementation("${libs.jna.get()}@aar")
-    implementation(libs.osmdroid)
+    implementation(libs.maplibre)
+    // Only to set what the map's requests say about the app.
+    implementation(libs.okhttp)
 
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)

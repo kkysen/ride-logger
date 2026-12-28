@@ -1,9 +1,11 @@
 package dev.khyber.ride
 
+import android.content.Context
 import android.graphics.Bitmap
-import android.net.ConnectivityManager
-import android.view.ViewGroup
+import android.view.View
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
@@ -12,16 +14,18 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
-import androidx.core.view.descendants
+import androidx.lifecycle.Lifecycle
 import java.io.File
 import kotlin.math.sin
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.osmdroid.views.MapView
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -33,33 +37,28 @@ class MapUiTest {
 
     @Test
     fun fitAndInspectARouteWithoutTiles() {
-        val activity = ui.activity
-        shadowOf(activity.getSystemService(ConnectivityManager::class.java)).setActiveNetworkInfo(null)
-        val points = PagedList.of(List(151) { i ->
-            LiveTrack.Point(
-                i * 1_000_000_000L, 1_700_000_000_000L + i * 1000, 40.75 + i * 0.00012, -73.98 + sin(i * 0.04) * 0.001 + i * 0.00006,
-                10 + 10 * sin(i * 0.05), null, null, 4.0, i == 0 || i == 54,
-                smoothedAccelMps2 = cosAcceleration(i),
-            )
-        })
         val clock = liveClock()
         ui.setContent {
-            RideTheme {
-                RideViewer(Plot.Map, {}, {}, true, {}) {
-                    TrackMapPanel(
-                        points, live = false, clock,
-                        gpsFixes = points,
-                        taps = listOf(TapMark(60_000_000_000L, points[60].timeMs, "Boarded") to points[60]),
-                    )
+            CompositionLocalProvider(LocalRouteMapFactory provides maps) {
+                RideTheme {
+                    RideViewer(Plot.Map, {}, {}, true, {}) {
+                        TrackMapPanel(
+                            points, live = false, clock,
+                            gpsFixes = points,
+                            taps = listOf(TapMark(60_000_000_000L, points[60].timeMs, "Boarded") to points[60]),
+                        )
+                    }
                 }
             }
         }
         ui.onNodeWithContentDescription("Show the whole route").performClick()
         ui.runOnIdle {
-            val root = activity.findViewById<ViewGroup>(android.R.id.content)
-            val map = root.descendants.filterIsInstance<MapView>().single()
-            assertTrue(map.boundingBox.contains(points.first().lat, points.first().lon))
-            assertTrue(map.boundingBox.contains(points.last().lat, points.last().lon))
+            val density = ui.activity.resources.displayMetrics.density
+            val fitted = maps.map!!.moved!!
+            for (p in listOf(points.first(), points.last())) {
+                assertTrue(fitted.shows(p, maps.map!!.view.width / density.toDouble(), maps.map!!.view.height / density.toDouble()))
+            }
+            assertEquals(maps.map!!.initial, fitted)
         }
         File("build/route.png").outputStream().use {
             ui.onRoot().captureToImage().asAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, it)
@@ -68,9 +67,113 @@ class MapUiTest {
         ui.onNodeWithText("Acceleration").performClick()
         ui.onNodeWithText("Show GPS fixes").performClick()
         ui.onNodeWithContentDescription("Close").performClick()
+        ui.runOnIdle {
+            assertTrue(maps.map!!.frame!!.byAccel)
+            assertEquals(points, maps.map!!.frame!!.gps)
+        }
         ui.onNodeWithText("Acceleration").assertIsDisplayed()
         ui.onNodeWithContentDescription("Details").performClick()
         ui.onNodeWithText("Latest fix").assertIsDisplayed()
+    }
+
+    @Test
+    fun aLiveMapFollowsUntilDraggedOrTapped() {
+        val shown = mutableStateOf(true)
+        val clock = liveClock()
+        ui.setContent {
+            CompositionLocalProvider(LocalRouteMapFactory provides maps) {
+                RideTheme { if (shown.value) TrackMapPanel(points, live = true, clock) }
+            }
+        }
+        val map = ui.runOnIdle { maps.map!! }
+        ui.runOnIdle {
+            assertEquals(MapCamera(points.last().lat, points.last().lon, FOLLOW_ZOOM), map.initial)
+            assertTrue(map.frame!!.follow)
+            map.onDrag()
+        }
+        ui.runOnIdle { assertFalse(map.frame!!.follow) }
+        ui.onNodeWithContentDescription("Resume following").performClick()
+        ui.runOnIdle {
+            assertTrue(map.frame!!.follow)
+            assertEquals(points.last(), map.panned)
+            map.onSelect(MapSelection(points[70]))
+        }
+        ui.runOnIdle {
+            assertFalse(map.frame!!.follow)
+            assertEquals(points[70], map.frame!!.selected!!.point)
+        }
+        ui.onNodeWithContentDescription("Close point details").performClick()
+        ui.runOnIdle {
+            assertNull(map.frame!!.selected)
+            assertFalse(map.released)
+            shown.value = false
+        }
+        ui.runOnIdle { assertTrue(map.released) }
+    }
+
+    @Test
+    fun aMapThatFailsLeavesTheRestOfTheScreen() {
+        Health.reset()
+        val clock = liveClock()
+        ui.setContent {
+            CompositionLocalProvider(LocalRouteMapFactory provides RouteMapFactory { _, _, _, _, _, _ -> throw UnsatisfiedLinkError("no map") }) {
+                RideTheme { TrackMapPanel(points, live = true, clock) }
+            }
+        }
+        ui.onNodeWithContentDescription("Details").assertIsDisplayed()
+        ui.onNodeWithContentDescription("Resume following", useUnmergedTree = true).assertDoesNotExist()
+        ui.runOnIdle { assertNotNull(Health.problems.value["map"]) }
+        Health.reset()
+    }
+
+    private val points = PagedList.of(List(151) { i ->
+        LiveTrack.Point(
+            i * 1_000_000_000L, 1_700_000_000_000L + i * 1000, 40.75 + i * 0.00012, -73.98 + sin(i * 0.04) * 0.001 + i * 0.00006,
+            10 + 10 * sin(i * 0.05), null, null, 4.0, i == 0 || i == 54,
+            smoothedAccelMps2 = cosAcceleration(i),
+        )
+    })
+
+    private val maps = FakeMaps()
+
+    /** Stands in for the native map, which can't run here, and keeps what it's told. */
+    private class FakeMaps : RouteMapFactory {
+        var map: FakeMap? = null
+
+        override fun create(
+            context: Context, lifecycle: Lifecycle, dark: Boolean, camera: MapCamera,
+            onDrag: () -> Unit, onSelect: (MapSelection?) -> Unit,
+        ) = FakeMap(View(context), camera, onDrag, onSelect).also { map = it }
+    }
+
+    private class FakeMap(
+        override val view: View,
+        val initial: MapCamera,
+        val onDrag: () -> Unit,
+        val onSelect: (MapSelection?) -> Unit,
+    ) : RouteMap {
+        var frame: RouteFrame? = null
+        var moved: MapCamera? = null
+        var panned: LiveTrack.Point? = null
+        var released = false
+
+        override fun show(frame: RouteFrame) {
+            this.frame = frame
+        }
+
+        override fun moveTo(camera: MapCamera) {
+            moved = camera
+        }
+
+        override fun panTo(p: LiveTrack.Point) {
+            panned = p
+        }
+
+        override fun zoomBy(levels: Double) = Unit
+
+        override fun release() {
+            released = true
+        }
     }
 
     private fun cosAcceleration(i: Int) = kotlin.math.cos(i * 0.05) / 2

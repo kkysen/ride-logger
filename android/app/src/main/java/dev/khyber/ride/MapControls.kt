@@ -1,5 +1,6 @@
 package dev.khyber.ride
 
+import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -31,10 +32,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import uniffi.ride_ffi.RideClock
@@ -144,11 +149,26 @@ internal fun BoxScope.MapTools(
         }
     }
     val uri = LocalUriHandler.current
+    val haptic = LocalView.current
+    val credits = remember(uri, haptic) {
+        buildAnnotatedString {
+            fun credit(text: String, url: String) = withLink(
+                LinkAnnotation.Clickable(url) {
+                    haptic.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                    uri.openUri(url)
+                },
+            ) { append(text) }
+            credit("OpenFreeMap", "https://openfreemap.org/")
+            append(" ")
+            credit("© OpenMapTiles", "https://www.openmaptiles.org/")
+            append(" ")
+            credit("© OpenStreetMap contributors", "https://www.openstreetmap.org/copyright")
+        }
+    }
     Text(
-        "© OpenStreetMap contributors",
+        credits,
         Modifier.align(Alignment.BottomStart)
             .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.94f), RoundedCornerShape(topEnd = 8.dp))
-            .clickable(onClick = hapticClick { uri.openUri("https://www.openstreetmap.org/copyright") })
             .padding(horizontal = 8.dp, vertical = 3.dp),
         style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.onSurface,
