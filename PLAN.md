@@ -2178,7 +2178,7 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
       Not checked yet: whether Amtrak has live times that can be used (no official feed was found, item 65), and SEPTA's for the L and T.
       Without live times, the timetable (GTFS) shifted by the delay at the last stop found could do.
     - Both are evidence to weigh, not stops by themselves: trains run late, skip stops, and wait outside stations.
-71. Done, not on the phone (`dd4862e`, `eac098d`): check that listing fewer stops on the NYC rides isn't a regression
+71. Done, on the phone (`dd4862e`, `eac098d`): check that listing fewer stops on the NYC rides isn't a regression
     (rider, 2026-12-28: "make sure this isn't a regression, but not rn").
     Since `5dae609`, no stop is listed while GNSS has the train moving fast: 836 stops instead of 895 on 75 NYC rides,
     and 487 of the 518 tapped ones found instead of 488 (item 65).
@@ -2196,9 +2196,9 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
     - Tools: `data/work/rail/final.sh` and `tapcheck.py`, with the outputs from before in `data/work/rail/shown/*-old.txt`: keep those.
       The `*-final.txt` there are from the variant that was dropped (835 stops), so run it again first.
 
-Items 72 to 79 are the rider's notes from trying 0.1.30's graph and map on past rides (2026-12-28). All are done, and none is on the phone yet.
+Items 72 to 79 are the rider's notes from trying 0.1.30's graph and map on past rides (2026-12-28). All are done, and items 71 to 80 are on the phone since 2026-12-28 (0.1.31), not tried there yet.
 
-72. Done, not on the phone: the path underground: "once underground, the map shows the path going wild, not following the track".
+72. Done, on the phone: the path underground: "once underground, the map shows the path going wild, not following the track".
     - The path itself was wrong, on most rides: over 60 m from any track for 5058 of 70977 s in the subway without GNSS, with 974 jumps.
       It followed the track only between two stops whose stations were known, and was dead reckoned everywhere else.
     - Now every stretch without GNSS goes along the track between the places known around it (`crates/fusion/src/path.rs`),
@@ -2206,25 +2206,25 @@ Items 72 to 79 are the rider's notes from trying 0.1.30's graph and map on past 
     - The filter also rejected good fixes when its direction was off: 126 accurate ones over 50 m from the path, and now 6.
     - The path still depends on the stations being right. A stop left out in turn is a median 12 to 531 m off on four rides, the same as before.
     - Tools: `data/work/i72/run.sh <name>`, then `score.py <name>` and `fixes.py <name>`.
-73. Done, not on the phone: a car ride labeled as the subway: "the car ride Nov 28 at night is labeled as subway, but it's incredibly different when I look at its data".
+73. Done, on the phone: a car ride labeled as the subway: "the car ride Nov 28 at night is labeled as subway, but it's incredibly different when I look at its data".
     - It was Sat Nov 28, 11:50 pm ("my mom driving"): labeled twice, for 1:47 by Broadway Junction and 0:33 driving over the Franklin Av shuttle,
       as one good fix by elevated track was enough.
     - What tells a car from a train there: it comes to the track already at speed, from the streets.
       So once a fix is at 18 mph or more well off the track, what follows isn't the subway, until 2:30 without a fix that fast, or 2 km by the track.
     - On all 79 rides, only false time in the subway is gone (303 of 109673 s: the car, the M60, and Amtrak),
       and the names of stations that buses and the car stopped near.
-74. Done, not on the phone: no path from Penn: "amtrak ride through NRTs doesn't show the path from penn on the map, even though I started recording at Penn.
+74. Done, on the phone: no path from Penn: "amtrak ride through NRTs doesn't show the path from penn on the map, even though I started recording at Penn.
     Penn doesn't have gps, but it has cell service, and the tracks don't go anywhere else".
     - Thu Dec 24, 1:37 pm started there, and its first GPS fix came 5:11 later, in New Jersey, where the path began.
       Now it starts where Android's own location stays at first (good to 40 m at Penn), and follows the track from there:
       within 5 m of it through the tunnel. It needs the map's squares, which the app now downloads for a past ride too (item 75).
     - 16 other rides have a path from their start now too.
-75. Done, not on the phone: "SEPTA L stops aren't labeled on the graph" (Sat Dec 26, 1:43 pm).
+75. Done, on the phone: "SEPTA L stops aren't labeled on the graph" (Sat Dec 26, 1:43 pm).
     - It was recorded before the app downloaded the map around rides outside New York (item 65), and nothing got it for a past ride.
       Now opening one downloads what's missing, in the background, then replays it and shows that instead. It needs a network the first time.
     - All 8 stops are named then. The Amtrak ride's need 1 to 8 squares, New York's too, for the railroads' tracks there.
     - Not tried yet with the app itself downloading: only with the same squares built on the laptop.
-76. Done, not on the phone: the graph (`72d32b9`):
+76. Done, on the phone: the graph (`72d32b9`):
     a station's name over up to two lines above its stop's time, and the time alone without room for the name;
     the doors' three parts once zoomed in or selected; bullets in the MTA's current colors.
     The Reset button is gone rather than labeled, as picking a range does the same. A selected time has its own X.
@@ -2237,7 +2237,7 @@ Items 72 to 79 are the rider's notes from trying 0.1.30's graph and map on past 
       "very confusing that's what it is". To fix: a "Reset zoom" label instead of the icon alone,
       shown only while the graph is zoomed or panned, in a place kept for it so the other buttons don't move.
       Clearing a selected time gets its own X by that time, instead of this button turning into it.
-77. Done, not on the phone, and only tried with a stand-in for the map: the map (`06f730c`, `95def60`, `97d0bef`):
+77. Done, on the phone, but only tried with a stand-in for the map: the map (`06f730c`, `95def60`, `97d0bef`):
     ten colors from dark blue through red to light yellow; arrows along the ride; the selected point can be dragged;
     and the graph's selected time is the map's too, with how far it is from the stations around it, and as an estimate without GPS.
     To check on the phone: dragging the point, and the arrows, which were drawn with MapLibre's web version.
@@ -2248,7 +2248,7 @@ Items 72 to 79 are the rider's notes from trying 0.1.30's graph and map on past 
       and show me roughly where it is. this should be easy within cities":
       the graph's selected time as a place on the track, between the stops or fixes around it, marked as an estimate.
     - "make it clear what direction the map is going on the path".
-78. Done, not on the phone: a ride's page (`26cef5f`, `97d0bef`):
+78. Done, on the phone: a ride's page (`26cef5f`, `97d0bef`):
     its date and times at the top; top speed, average, distance, and stops at the bottom, which open all the stats; touching one goes to its time.
     Peaks count only where the speed is sure to 1 m/s, and say when a less sure one was higher. Nearly every subway ride's best start is then 2.4 to 2.8 mph/s.
     Left out: time underground, how late the train was, and stats for the ride being recorded.
@@ -2262,11 +2262,11 @@ Items 72 to 79 are the rider's notes from trying 0.1.30's graph and map on past 
       average and longest dwell, split as in item 76; time from 0 to 30 mph; how late the train was and the time it gained or lost, with a live feed;
       and a tap on a stat going to that moment.
     - Computed in Rust, once for live and past rides. Peaks only from speeds good enough to trust: say so where they aren't, as underground.
-79. Done, not on the phone: past rides (`1bd47bf`): all of them are on the first screen, and going back keeps the place.
+79. Done, on the phone: past rides (`1bd47bf`): all of them are on the first screen, and going back keeps the place.
     - "past rides should be scrollable to start with, idk why I have to click another button to do so, as that achieves little":
       the list scrolls from the first screen, without opening another page.
     - "back arrow from opening a ride to past rides doesn't keep me at the right scroll position".
-80. Done, not on the phone (`dd4862e`): the smoothed speed jumped where a stop starts or ends, by up to 25 m/s in a second.
+80. Done, on the phone (`dd4862e`): the smoothed speed jumped where a stop starts or ends, by up to 25 m/s in a second.
     - Those were the false stands of item 71, held at 0 at speed. Jumps over 2.5 m/s in a second went from 244 to 115 on all 88 rides,
       and seconds off from a sure GNSS speed from 957 to 425. None over 6 m/s is left within 30 s of a stop.
     - Most of the rest are 2.5 to 5 m/s, on foot or in a car, and on Sat Nov 28, 11:50 pm most are real braking and starting that GNSS shows too.
