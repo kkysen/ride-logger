@@ -2194,8 +2194,7 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
     - Tools: `data/work/rail/final.sh` and `tapcheck.py`, with the outputs from before in `data/work/rail/shown/*-old.txt`: keep those.
       The `*-final.txt` there are from the variant that was dropped (835 stops), so run it again first.
 
-Items 72 to 79 are the rider's notes from trying 0.1.30's graph and map on past rides (2026-12-28). None is looked into yet.
-Wrong data first (72 to 75), then the screens (76 to 79).
+Items 72 to 79 are the rider's notes from trying 0.1.30's graph and map on past rides (2026-12-28). All are done, and none is on the phone yet.
 
 72. Done, not on the phone: the path underground: "once underground, the map shows the path going wild, not following the track".
     - The path itself was wrong, on most rides: over 60 m from any track for 5058 of 70977 s in the subway without GNSS, with 974 jumps.
@@ -2223,7 +2222,10 @@ Wrong data first (72 to 75), then the screens (76 to 79).
       Now opening one downloads what's missing, in the background, then replays it and shows that instead. It needs a network the first time.
     - All 8 stops are named then. The Amtrak ride's need 1 to 8 squares, New York's too, for the railroads' tracks there.
     - Not tried yet with the app itself downloading: only with the same squares built on the laptop.
-76. The graph:
+76. Done, not on the phone: the graph (`72d32b9`):
+    a station's name over up to two lines above its stop's time, and the time alone without room for the name;
+    the doors' three parts once zoomed in or selected; bullets in the MTA's current colors.
+    The Reset button is gone rather than labeled, as picking a range does the same. A selected time has its own X.
     - "I see stops, but only if I zoom in really far. should probably stack then on top of the stop time so you can see them sooner":
       the station's name above the stop's time, instead of the two on one line.
     - "differentiating between door and dwell times is gone now (and time to open door and time to move after closing door)":
@@ -2233,7 +2235,10 @@ Wrong data first (72 to 75), then the screens (76 to 79).
       "very confusing that's what it is". To fix: a "Reset zoom" label instead of the icon alone,
       shown only while the graph is zoomed or panned, in a place kept for it so the other buttons don't move.
       Clearing a selected time gets its own X by that time, instead of this button turning into it.
-77. The map:
+77. Done, not on the phone, and only tried with a stand-in for the map: the map (`06f730c`, `95def60`, `97d0bef`):
+    ten colors from dark blue through red to light yellow; arrows along the ride; the selected point can be dragged;
+    and the graph's selected time is the map's too, with how far it is from the stations around it, and as an estimate without GPS.
+    To check on the phone: dragging the point, and the arrows, which were drawn with MapLibre's web version.
     - "only blue for the speed on the map is bad, it's really hard to read": more than one hue, readable over the map, its tracks, and the line colors, light and dark.
     - "tapping on the map on the line is good and shows you there. but dragging should also work once you've tapped on it":
       dragging from the selected point moves it along the path; dragging elsewhere still moves the map.
@@ -2241,7 +2246,10 @@ Wrong data first (72 to 75), then the screens (76 to 79).
       and show me roughly where it is. this should be easy within cities":
       the graph's selected time as a place on the track, between the stops or fixes around it, marked as an estimate.
     - "make it clear what direction the map is going on the path".
-78. A ride's page:
+78. Done, not on the phone: a ride's page (`26cef5f`, `97d0bef`):
+    its date and times at the top; top speed, average, distance, and stops at the bottom, which open all the stats; touching one goes to its time.
+    Peaks count only where the speed is sure to 1 m/s, and say when a less sure one was higher. Nearly every subway ride's best start is then 2.4 to 2.8 mph/s.
+    Left out: time underground, how late the train was, and stats for the ride being recorded.
     - "once I open the graph/map, I can't see what date it was on anymore and start and end time": show them.
     - "not sure why the speed and accel at the end of the ride is so important as to display it at the bottom, esp. vs many other more important stats":
       show the stats there instead, and a point's speed and acceleration only once it's selected.
@@ -2252,10 +2260,13 @@ Wrong data first (72 to 75), then the screens (76 to 79).
       average and longest dwell, split as in item 76; time from 0 to 30 mph; how late the train was and the time it gained or lost, with a live feed;
       and a tap on a stat going to that moment.
     - Computed in Rust, once for live and past rides. Peaks only from speeds good enough to trust: say so where they aren't, as underground.
-79. Past rides:
+79. Done, not on the phone: past rides (`1bd47bf`): all of them are on the first screen, and going back keeps the place.
     - "past rides should be scrollable to start with, idk why I have to click another button to do so, as that achieves little":
       the list scrolls from the first screen, without opening another page.
     - "back arrow from opening a ride to past rides doesn't keep me at the right scroll position".
+80. The smoothed speed jumps where a stop starts or ends: by up to 25 m/s in a second, on about 20 of 79 rides, mostly the car and buses, and 9 subway ones.
+    Such as 17.4 to 0.7 m/s in a second at Fri Nov 20, 4:40 pm. Found while making the stats (item 78), which leave such jumps out. Not looked into.
+    Tool: `PEAKS=1 target/release/examples/ridestats <session>` prints the speeds around them (as it was before the stats left them out).
 
 ## Future: flights
 - Same logger, in airplane mode: GNSS is receive-only and usually keeps working; needs a window seat, expect weak signal and gaps.
