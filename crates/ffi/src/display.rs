@@ -53,7 +53,15 @@ pub fn positions_at(
                 return None;
             }
             let f = (t - a.0) as f64 / (b.0 - a.0) as f64;
-            Some((a.1 + (b.1 - a.1) * f, a.2 + (b.2 - a.2) * f))
+            // Interpolate along the short arc, including between fixes on either side of the date line.
+            let delta = b.2 - a.2;
+            let lon = if delta.abs() > 180.0 {
+                let unwrapped = a.2 + (delta - 360.0 * delta.signum()) * f;
+                (unwrapped + 180.0).rem_euclid(360.0) - 180.0
+            } else {
+                a.2 + delta * f
+            };
+            Some((a.1 + (b.1 - a.1) * f, lon))
         })
         .collect()
 }
@@ -121,6 +129,19 @@ mod tests {
         }
         assert!(clock_ticks(10, 5, 0, 5).is_empty());
         assert!(clock_ticks(0, 10, 0, 0).is_empty());
+    }
+
+    #[test]
+    fn positions_cross_the_date_line_in_both_directions() {
+        for sign in [1.0, -1.0] {
+            let path = [(0, 0.0, 179.0 * sign), (4, 1.0, -179.0 * sign)];
+            let at = positions_at(&[0, 1, 2, 3, 4], &path, 4);
+            assert_eq!(at[0], Some((0.0, 179.0 * sign)));
+            assert_eq!(at[1], Some((0.25, 179.5 * sign)));
+            assert_eq!(at[2].unwrap().1.abs(), 180.0);
+            assert_eq!(at[3], Some((0.75, -179.5 * sign)));
+            assert_eq!(at[4], Some((1.0, -179.0 * sign)));
+        }
     }
 
     #[test]
