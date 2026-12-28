@@ -32,6 +32,24 @@ class MainActivity : ComponentActivity() {
         setup = RideSetup.read(this)
     }
 
+    /** The audio setting, for the next ride too; while recording, what the microphone is doing is in [RecorderService.state]. */
+    private var audio by mutableStateOf(false)
+
+    private val microphone = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        setup = RideSetup.read(this)
+        if (granted) RecorderService.setAudio(true)
+    }
+
+    private fun switchAudio(on: Boolean) {
+        audio = on
+        AudioStreamRecorder.setEnabled(this, on)
+        if (on && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            microphone.launch(Manifest.permission.RECORD_AUDIO)
+        } else {
+            RecorderService.setAudio(on)
+        }
+    }
+
     // Android only grants background location after foreground location, via its own settings screen.
     private val backgroundLocation = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         setup = RideSetup.read(this)
@@ -46,6 +64,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         Units.load(this)
+        audio = AudioStreamRecorder.enabled(this)
         Scanning.load(this)
         if (intent.getBooleanExtra("probe_mics", false)) MicProbe.run(this, intent.getBooleanExtra(MicProbe.CLIPS, false))
         // Sessions left unrecompressed (e.g. by an older version's limits) are redone in the background
@@ -86,12 +105,7 @@ class MainActivity : ComponentActivity() {
         var parent by rememberSaveable { mutableStateOf(Page.Home) }
         var rideId by rememberSaveable { mutableStateOf("") }
         var plot by rememberSaveable { mutableStateOf(Plot.Graph) }
-        var audio by remember { mutableStateOf(AudioStreamRecorder.enabled(this)) }
         val pages = rememberSaveableStateHolder()
-        fun setAudio(value: Boolean) {
-            audio = value
-            AudioStreamRecorder.setEnabled(this, value)
-        }
         fun openRide(id: String) {
             parent = page
             rideId = id
@@ -115,6 +129,7 @@ class MainActivity : ComponentActivity() {
                     RecordingScreen(
                         state, plot, { plot = it },
                         onExpand = { page = Page.Viewer },
+                        onAudio = ::switchAudio,
                         onStop = { RecorderService.stop(this) },
                         onRides = { page = Page.Rides },
                         onSettings = { page = Page.Settings },
@@ -122,7 +137,7 @@ class MainActivity : ComponentActivity() {
                     )
                 } else {
                     StartScreen(
-                        setup, state.error, audio, ::setAudio,
+                        setup, state.error, audio, ::switchAudio,
                         onStart = { RecorderService.start(this) },
                         onSettings = { page = Page.Settings },
                         onRides = { page = Page.Rides },
@@ -133,7 +148,7 @@ class MainActivity : ComponentActivity() {
                 }
                 Page.Viewer -> RideViewer(plot, { plot = it }, ::back) { LivePlot(plot, compact = false) }
                 Page.Settings -> SettingsScreen(
-                    setup, state.recording, audio, ::setAudio,
+                    setup, state.recording, if (state.recording) state.audio else audio, ::switchAudio,
                     onBackgroundLocation = { backgroundLocation.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION) },
                     onBack = ::back,
                 )

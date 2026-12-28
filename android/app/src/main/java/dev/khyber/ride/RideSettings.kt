@@ -167,7 +167,7 @@ internal fun SettingsScreen(
                 SettingsGroup("Recording and audio") {
                     SettingSwitch(
                         "Record audio (lossless, ~100 MB/h; also records conversations nearby)",
-                        audio, enabled = !recording, onChange = onAudio,
+                        audio, onChange = onAudio,
                     )
                 }
                 SettingsGroup("Units") { Units.Settings() }

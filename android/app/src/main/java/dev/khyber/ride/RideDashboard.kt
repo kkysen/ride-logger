@@ -65,15 +65,26 @@ private fun RecordingTime(startedNs: Long, modifier: Modifier) {
         horizontalArrangement = Arrangement.spacedBy(7.dp),
     ) {
         Box(Modifier.size(9.dp).background(MaterialTheme.colorScheme.error, CircleShape))
-        FittedText("Recording  $duration", 16.sp, minSize = 11.sp)
+        FittedText(duration, 16.sp, minSize = 11.sp)
     }
 }
 
 @Composable
-private fun RecordingHeader(startedNs: Long, onStop: () -> Unit, onRides: () -> Unit, onSettings: () -> Unit) {
+private fun RecordingHeader(
+    startedNs: Long,
+    audio: Boolean,
+    onAudio: (Boolean) -> Unit,
+    onStop: () -> Unit,
+    onRides: () -> Unit,
+    onSettings: () -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
     Row(Modifier.fillMaxWidth().height(56.dp), verticalAlignment = Alignment.CenterVertically) {
         RecordingTime(startedNs, Modifier.weight(1f).padding(start = 4.dp))
+        RideIconButton(
+            if (audio) RideIcon.Microphone else RideIcon.MicrophoneOff, if (audio) "Audio on" else "Audio off", { onAudio(!audio) },
+            selected = audio,
+        )
         RideIconButton(RideIcon.History, "Open past rides", onRides)
         RideIconButton(RideIcon.Settings, "Open settings", onSettings)
         Row(
@@ -94,6 +105,7 @@ internal fun RecordingScreen(
     plot: Plot,
     onSelect: (Plot) -> Unit,
     onExpand: () -> Unit,
+    onAudio: (Boolean) -> Unit,
     onStop: () -> Unit,
     onRides: () -> Unit,
     onSettings: () -> Unit,
@@ -110,7 +122,7 @@ internal fun RecordingScreen(
     var details by rememberSaveable(state.sessionId) { mutableStateOf(false) }
     RideDashboard(
         state, estimate, status, failure != null, problems.size + if (state.withoutLocation) 1 else 0, lastTap, plot,
-        onSelect, onExpand, onStop, onRides, onSettings, onTaps, { details = true }, RecorderService::addEvent,
+        onSelect, onExpand, onAudio, onStop, onRides, onSettings, onTaps, { details = true }, RecorderService::addEvent,
     )
     if (details) {
         RideSheet("Details", { details = false }) {
@@ -131,6 +143,7 @@ internal fun RideDashboard(
     plot: Plot,
     onSelect: (Plot) -> Unit,
     onExpand: () -> Unit,
+    onAudio: (Boolean) -> Unit,
     onStop: () -> Unit,
     onRides: () -> Unit,
     onSettings: () -> Unit,
@@ -160,7 +173,7 @@ internal fun RideDashboard(
             Modifier.widthIn(max = if (wide) 1160.dp else 570.dp).fillMaxWidth()
                 .then(scroll).height(maxOf(minHeight, maxHeight)),
         ) {
-            RecordingHeader(state.startedNs, onStop, onRides, onSettings)
+            RecordingHeader(state.startedNs, state.audio, onAudio, onStop, onRides, onSettings)
             val instrument = @Composable { modifier: Modifier ->
                 Surface(modifier, shape = MaterialTheme.shapes.large) {
                     Column {

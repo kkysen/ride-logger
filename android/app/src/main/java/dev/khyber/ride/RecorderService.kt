@@ -30,6 +30,8 @@ import java.time.Instant
 import java.time.ZoneId
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -48,6 +50,11 @@ class RecorderService : Service() {
     private var radioRecorder: RadioRecorder? = null
     private var bleRecorder: BleRecorder? = null
     private var audioRecorder: AudioStreamRecorder? = null
+    /** Turns audio on and off, one at a time and off the main thread: opening the microphone and flushing take a moment. */
+    private val audioSwitch = Executors.newSingleThreadExecutor()
+    private var sessionDir: File? = null
+    private var sessionInfo: SessionInfo? = null
+    private var locationAllowed = false
     private var zoneReceiver: BroadcastReceiver? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -68,19 +75,13 @@ class RecorderService : Service() {
         val continues = if (restarted) prefs.getString(LAST_SESSION, null).orEmpty() else ""
         // Asking Android for a location service without location access can fail before any sensor starts.
         // A background restart also needs "Allow all the time".
-        val locationAllowed = getSystemService(LocationManager::class.java).isLocationEnabled &&
+        locationAllowed = getSystemService(LocationManager::class.java).isLocationEnabled &&
             checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED &&
             (!restarted || checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED)
-        // The microphone also can't be started from the background, so a restarted session records no audio.
+        // The microphone also can't be started from the background, so a restarted session records no audio until the rider turns it on.
         val audioAllowed = !restarted && AudioStreamRecorder.enabled(this) &&
             checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        var serviceType = if (locationAllowed) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
-        } else {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-        }
-        if (audioAllowed) serviceType = serviceType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-        startForeground(NOTIFICATION_ID, notification(locationAllowed), serviceType)
+        showForeground(microphone = audioAllowed)
         // Sessions are written by the Rust library: if it can't load, say why instead of pretending to record.
         // Checked after `startForeground`, which Android requires promptly even of a service that then stops.
         try {
@@ -153,28 +154,27 @@ class RecorderService : Service() {
         _marks.value = emptyList()
         eventsStream = events
         if (audioAllowed) audioRecorder = Health.guard("audio") { AudioStreamRecorder(this, dir) }
-        Health.guard("session info") { writeSessionInfo(
-            dir.path,
-            SessionInfo.newBuilder()
-                .setFormatVersion(formatVersion().toInt())
-                .setSessionId(id)
-                .setStartUnixMs(startUnixMs)
-                .setStartElapsedRealtimeNs(startElapsedNs)
-                .setContinuesSessionId(continues)
-                .setTimeZone(ZoneId.systemDefault().id)
-                .setDevice(
-                    Device.newBuilder()
-                        .setManufacturer(Build.MANUFACTURER)
-                        .setModel(Build.MODEL)
-                        .setSdkInt(Build.VERSION.SDK_INT)
-                        .setBuildFingerprint(Build.FINGERPRINT),
-                )
-                .addAllStreams(recorders.map { it.streamInfo })
-                .addAllStreams(recordStreams.map { it.streamInfo })
-                .addAllStreams(listOfNotNull(audioRecorder?.streamInfo))
-                .build()
-                .toByteArray(),
-        ) }
+        val info = SessionInfo.newBuilder()
+            .setFormatVersion(formatVersion().toInt())
+            .setSessionId(id)
+            .setStartUnixMs(startUnixMs)
+            .setStartElapsedRealtimeNs(startElapsedNs)
+            .setContinuesSessionId(continues)
+            .setTimeZone(ZoneId.systemDefault().id)
+            .setDevice(
+                Device.newBuilder()
+                    .setManufacturer(Build.MANUFACTURER)
+                    .setModel(Build.MODEL)
+                    .setSdkInt(Build.VERSION.SDK_INT)
+                    .setBuildFingerprint(Build.FINGERPRINT),
+            )
+            .addAllStreams(recorders.map { it.streamInfo })
+            .addAllStreams(recordStreams.map { it.streamInfo })
+            .addAllStreams(listOfNotNull(audioRecorder?.streamInfo))
+            .build()
+        sessionDir = dir
+        sessionInfo = info
+        Health.guard("session info") { writeSessionInfo(dir.path, info.toByteArray()) }
         LiveTrack.reset()
         LiveSeries.reset()
         LiveSpeed.start(this)
@@ -184,7 +184,7 @@ class RecorderService : Service() {
         Health.guard("gnss") { gnssRecorder?.start() }
         Health.guard("radio") { radioRecorder?.start() }
         Health.guard("ble") { bleRecorder?.start() }
-        Health.guard("audio") { audioRecorder?.start() }
+        val audio = Health.guard("audio") { audioRecorder?.start(::audioFailed) } != null
         if (events != null) Health.guard("time zone") { zoneReceiver = recordZoneChanges(events) }
         if (restarted) {
             events?.add {
@@ -194,11 +194,53 @@ class RecorderService : Service() {
                     .build()
             }
         }
-        _state.value = State(recording = true, sessionId = id, startedNs = startElapsedNs, withoutLocation = !locationAllowed)
+        _state.value = State(recording = true, sessionId = id, startedNs = startElapsedNs, withoutLocation = !locationAllowed, audio = audio)
+        running = this
         return START_STICKY
     }
 
+    /** With the microphone only while it records, so Android shows it in use only then. */
+    private fun showForeground(microphone: Boolean) {
+        val type = if (locationAllowed) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        startForeground(
+            NOTIFICATION_ID, notification(locationAllowed),
+            if (microphone) type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else type,
+        )
+    }
+
+    private fun audioFailed() = _state.update { it.copy(audio = false) }
+
+    /** On [audioSwitch]. Turning it on needs the app open, which Android requires for the microphone. */
+    private fun switchAudio(on: Boolean) {
+        if (on == state.value.audio) return
+        // Also before turning it on, to clean up after audio that failed.
+        Health.guard("stop audio") { audioRecorder?.pause() }
+        val started = on && Health.guard("audio") {
+            showForeground(microphone = true)
+            openAudio().start(::audioFailed)
+        } != null
+        if (!started) Health.guard("audio notification") { showForeground(microphone = false) }
+        _state.update { it.copy(audio = started) }
+    }
+
+    /** The recorder, listed in the session first: a ride that started without audio doesn't have its stream yet. */
+    private fun openAudio(): AudioStreamRecorder {
+        val dir = checkNotNull(sessionDir)
+        val audio = audioRecorder ?: AudioStreamRecorder(this, dir).also { audioRecorder = it }
+        val info = checkNotNull(sessionInfo)
+        if (info.streamsList.none { it.name == audio.streamInfo.name }) {
+            val listed = info.toBuilder().addStreams(audio.streamInfo).build()
+            writeSessionInfo(dir.path, listed.toByteArray())
+            sessionInfo = listed
+        }
+        return audio
+    }
+
     override fun onDestroy() {
+        running = null
+        // Lets a change of audio under way finish first, so it can't start again after the stop below.
+        audioSwitch.shutdown()
+        Health.guard("audio switch") { audioSwitch.awaitTermination(5, TimeUnit.SECONDS) }
         // Each part stops on its own, so one failing still lets the rest flush and close their files.
         eventsStream = null
         zoneReceiver?.let { Health.guard("stop time zone") { unregisterReceiver(it) } }
@@ -271,6 +313,8 @@ class RecorderService : Service() {
         val error: String? = null,
         val startedNs: Long = 0L,
         val withoutLocation: Boolean = false,
+        /** Whether the microphone is recording now; it can change during a ride. */
+        val audio: Boolean = false,
     )
 
     private data class SensorSpec(val name: String, val type: Int, val fallback: SensorSpec? = null)
@@ -291,6 +335,15 @@ class RecorderService : Service() {
         fun stop(context: Context) {
             context.getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(WANTED, false).commit()
             context.stopService(Intent(context, RecorderService::class.java))
+        }
+
+        @Volatile
+        private var running: RecorderService? = null
+
+        /** Turns audio on or off in the ride being recorded, if there is one. */
+        fun setAudio(on: Boolean) {
+            val service = running ?: return
+            service.audioSwitch.execute { service.switchAudio(on) }
         }
 
         @Volatile

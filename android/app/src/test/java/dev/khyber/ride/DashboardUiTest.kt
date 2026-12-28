@@ -57,10 +57,11 @@ class DashboardUiTest {
             RideTheme(dark) {
                 Surface(color = MaterialTheme.colorScheme.background) {
                     var plot by remember { mutableStateOf(Plot.Graph) }
+                    var audio by remember { mutableStateOf(false) }
                     var last by remember { mutableStateOf("train started at 5:20:12 pm") }
                     val estimate = Estimate(speed.value, 0.32, emptyList(), false, 0.5, emptyList(), -0.32, 8.1, null)
                     RideDashboard(
-                        session, estimate, status, false, problems.value, last, plot, { plot = it }, {}, {}, {}, {}, {}, {},
+                        session.copy(audio = audio), estimate, status, false, problems.value, last, plot, { plot = it }, {}, { audio = it }, {}, {}, {}, {}, {},
                         onMark = { kind, text ->
                             received += kind to text
                             last = kindLabel(kind)
@@ -70,6 +71,17 @@ class DashboardUiTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun audioTurnsOnAndOffWithoutMovingTheButtons() {
+        record()
+        val before = ui.onNodeWithText("Stop").getUnclippedBoundsInRoot()
+        ui.onNodeWithContentDescription("Audio off").performClick()
+        ui.onNodeWithContentDescription("Audio on").assertIsDisplayed()
+        assertEquals(before, ui.onNodeWithText("Stop").getUnclippedBoundsInRoot())
+        ui.onNodeWithContentDescription("Audio on").performClick()
+        ui.onNodeWithContentDescription("Audio off").assertIsDisplayed()
     }
 
     @After

@@ -34,6 +34,8 @@ import uniffi.ride_ffi.StreamWriter
  * asking for a particular microphone gives it twice, `UNPROCESSED` only the bottom one with a strange 2nd channel,
  * and `MIC` and `CAMCORDER` clipped the back one on speech.
  * Float because the S25's input is 24-bit (`PCM_8_24`), which float carries whole and 16-bit cuts (`MicProbe`, 2026-11-09).
+ * It can be stopped and started again during a ride, into the same stream in the same format:
+ * its frames keep counting the time while it's off, so readers see a gap there.
  * The microphones, what the input supports, and any format Android refused are all written into the session.
  */
 @SuppressLint("MissingPermission") // Only made after `RECORD_AUDIO` is checked.
@@ -53,11 +55,15 @@ class AudioStreamRecorder(context: Context, dir: File) {
     }
     private val microphones = Health.guard("microphones") { audioManager.microphones } ?: emptyList()
     private val refused = ArrayList<String>()
-    private val record: AudioRecord = open()
-    val sampleRateHz: Int = record.sampleRate
-    val channels: Int = record.channelCount
+    /** What Android opened first, asked for again each time audio is turned back on. */
+    private lateinit var format: AudioFormat
+    /** Null while audio is off. */
+    private var record: AudioRecord? = null
+    private val first: AudioRecord = open()
+    val sampleRateHz: Int = first.sampleRate
+    val channels: Int = first.channelCount
     /** Whether reads are 32-bit float (into `pcm_f32le`), else 16-bit (into `pcm_s16le`). */
-    private val float = record.audioFormat == AudioFormat.ENCODING_PCM_FLOAT
+    private val float = first.audioFormat == AudioFormat.ENCODING_PCM_FLOAT
     private val frameBytes = (if (float) 4 else 2) * channels
     private val readFrames = sampleRateHz / 10
     private val chunkFrames = sampleRateHz * 2
@@ -67,31 +73,38 @@ class AudioStreamRecorder(context: Context, dir: File) {
     @Volatile
     private var running = false
 
+    /** The next frame's index, which also counts the time audio was off. */
     @Volatile
     var frameCount = 0L
         private set
 
-    val streamInfo: StreamInfo
-        get() = StreamInfo.newBuilder()
-            .setName(NAME)
-            .setKind(StreamKind.STREAM_KIND_AUDIO)
-            .setAudio(
-                AudioInfo.newBuilder()
-                    .setSampleRateHz(sampleRateHz)
-                    .setChannels(channels)
-                    .setAudioSource(source)
-                    .setAudioSourceName("DEFAULT")
-                    .setInputDevice(builtInMic?.let { "${it.productName} ${it.address}".trim() } ?: "")
-                    .addAllMicrophones(microphones.map(::microphoneInfo))
-                    .addAllDeviceSampleRates(builtInMic?.sampleRates?.toList() ?: emptyList())
-                    .addAllDeviceChannelCounts(builtInMic?.channelCounts?.toList() ?: emptyList())
-                    .addAllDeviceChannelIndexMasks(builtInMic?.channelIndexMasks?.toList() ?: emptyList())
-                    .addAllDeviceChannelMasks(builtInMic?.channelMasks?.toList() ?: emptyList())
-                    .setChannelIndexMask(record.format.channelIndexMask)
-                    .setEncoding(record.format.encoding)
-                    .addAllRefusedFormats(refused),
-            )
-            .build()
+    /** A frame and when it was recorded, from the latest read, to place the frames after a gap. */
+    private var clock: Pair<Long, Long>? = null
+
+    val streamInfo: StreamInfo = StreamInfo.newBuilder()
+        .setName(NAME)
+        .setKind(StreamKind.STREAM_KIND_AUDIO)
+        .setAudio(
+            AudioInfo.newBuilder()
+                .setSampleRateHz(sampleRateHz)
+                .setChannels(channels)
+                .setAudioSource(source)
+                .setAudioSourceName("DEFAULT")
+                .setInputDevice(builtInMic?.let { "${it.productName} ${it.address}".trim() } ?: "")
+                .addAllMicrophones(microphones.map(::microphoneInfo))
+                .addAllDeviceSampleRates(builtInMic?.sampleRates?.toList() ?: emptyList())
+                .addAllDeviceChannelCounts(builtInMic?.channelCounts?.toList() ?: emptyList())
+                .addAllDeviceChannelIndexMasks(builtInMic?.channelIndexMasks?.toList() ?: emptyList())
+                .addAllDeviceChannelMasks(builtInMic?.channelMasks?.toList() ?: emptyList())
+                .setChannelIndexMask(first.format.channelIndexMask)
+                .setEncoding(first.format.encoding)
+                .addAllRefusedFormats(refused),
+        )
+        .build()
+
+    init {
+        record = first
+    }
 
     /**
      * The highest native rate the input lists (48 kHz if it lists none: Android resamples any rate asked for,
@@ -151,13 +164,17 @@ class AudioStreamRecorder(context: Context, dir: File) {
             return null
         }
         if (preferBuiltIn) builtInMic?.let { r.setPreferredDevice(it) }
+        this.format = format
         return r
     }
 
-    fun start() {
-        val r = record
-        running = true
+    /** Records from now, again after [pause] too; [onFailure] is called if it ends on its own. */
+    fun start(onFailure: () -> Unit) {
+        val r = record ?: tryOpen(format, "again: $format") ?: throw IllegalStateException("audio didn't open again: ${refused.last()}")
+        record = r
         r.startRecording()
+        check(r.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "Android didn't start the microphone" }
+        running = true
         // Shown and written into the session if Android records from something else anyway (e.g. a wired headset).
         r.routedDevice?.takeIf { it.type != AudioDeviceInfo.TYPE_BUILTIN_MIC }?.let {
             Health.report("audio", IllegalStateException("recording from ${it.productName} (type ${it.type}), not the phone's microphone"))
@@ -166,16 +183,28 @@ class AudioStreamRecorder(context: Context, dir: File) {
         if (channels < builtIn) {
             Health.report("audio", IllegalStateException("recording $channels of $builtIn microphones: Android refused more ($refused)"))
         }
-        thread = Thread({ Health.guard("audio") { loop(r) } }, "audio").apply { start() }
+        thread = Thread({
+            Health.guard("audio") { loop(r) }
+            if (running) onFailure()
+        }, "audio").apply { start() }
+    }
+
+    /** Turns the microphone off and writes what was recorded; [start] goes on in the same stream. */
+    fun pause() {
+        running = false
+        thread?.join()
+        thread = null
+        val r = record ?: return
+        record = null
+        try {
+            if (r.recordingState == AudioRecord.RECORDSTATE_RECORDING) r.stop()
+        } finally {
+            r.release()
+        }
     }
 
     fun stop() {
-        running = false
-        thread?.join()
-        record.run {
-            stop()
-            release()
-        }
+        Health.guard("stop microphone") { pause() }
         Health.guard("close audio") { writer.finish() }
         writer.close()
     }
@@ -188,7 +217,9 @@ class AudioStreamRecorder(context: Context, dir: File) {
         val sameness = ChannelSameness(channels, frameBytes / channels, sampleRateHz * SAMENESS_S)
         val timestamps = ArrayList<PbAudioTimestamp>()
         val ts = AudioTimestamp()
-        var chunkFirstFrame = 0L
+        // The stream's index of this microphone session's first frame, which Android counts from 0; set at its first read.
+        var base = -1L
+        var chunkFirstFrame = frameCount
         // Hands the chunk to the writer, which keeps it and retries if the write fails, so it's cleared either way.
         fun flush() {
             if (pcm.size() == 0) return
@@ -225,14 +256,27 @@ class AudioStreamRecorder(context: Context, dir: File) {
                 Health.report("audio", java.io.IOException("AudioRecord.read returned $n"))
                 break
             }
+            val frames = (n / frameBytes).toLong()
+            val stamped = r.getTimestamp(ts, AudioTimestamp.TIMEBASE_BOOTTIME) == AudioRecord.SUCCESS
+            if (base < 0) {
+                val startNs = if (stamped) {
+                    ts.nanoTime - ts.framePosition * 1_000_000_000L / sampleRateHz
+                } else {
+                    SystemClock.elapsedRealtimeNanos() - frames * 1_000_000_000L / sampleRateHz
+                }
+                base = resumedFrame(frameCount, clock, startNs, sampleRateHz)
+                frameCount = base
+                chunkFirstFrame = base
+            }
             pcm.write(buf, 0, n)
             val readFirstFrame = frameCount
-            frameCount += n / frameBytes
+            frameCount += frames
             sameness.add(buf, n)?.let { Health.report("audio", IllegalStateException(it)) }
-            val stamped = r.getTimestamp(ts, AudioTimestamp.TIMEBASE_BOOTTIME) == AudioRecord.SUCCESS
+            val stampedFrame = base + ts.framePosition
             if (stamped) {
-                timestamps.add(PbAudioTimestamp.newBuilder().setFramePosition(ts.framePosition).setBoottimeNs(ts.nanoTime).build())
+                timestamps.add(PbAudioTimestamp.newBuilder().setFramePosition(stampedFrame).setBoottimeNs(ts.nanoTime).build())
             }
+            clock = if (stamped) stampedFrame to ts.nanoTime else frameCount to SystemClock.elapsedRealtimeNanos()
             // To live speed as read, timed at its last frame, as `crates/fusion/src/replay.rs` replays it.
             Health.guard("live audio") {
                 val last = timestamps.lastOrNull()
@@ -248,7 +292,7 @@ class AudioStreamRecorder(context: Context, dir: File) {
                     readFirstFrame,
                     buf.copyOf(n),
                     float,
-                    if (stamped) listOf(ts.framePosition) else emptyList(),
+                    if (stamped) listOf(stampedFrame) else emptyList(),
                     if (stamped) listOf(ts.nanoTime) else emptyList(),
                 )
             }
@@ -273,6 +317,15 @@ class AudioStreamRecorder(context: Context, dir: File) {
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(ENABLED, enabled).apply()
         }
     }
+}
+
+/**
+ * The stream's index for a frame recorded at [startNs], after audio was off: as if it had kept counting since [clock],
+ * a frame and its time, but never before [next], the first index not used yet. The stream's first frame is 0.
+ */
+internal fun resumedFrame(next: Long, clock: Pair<Long, Long>?, startNs: Long, rateHz: Int): Long {
+    val (frame, ns) = clock ?: return next
+    return maxOf(next, frame + Math.round((startNs - ns) * 1e-9 * rateHz))
 }
 
 private fun microphoneInfo(m: AndroidMicrophoneInfo): MicrophoneInfo {
