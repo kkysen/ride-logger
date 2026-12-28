@@ -14,6 +14,9 @@ dependencies = ["numpy>=2.5", "matplotlib>=3.11"]
 # For `experiments/`, not the reader: signal processing and model fitting.
 experiments = ["scipy", "scikit-learn"]
 
+[dependency-groups]
+dev = ["maturin>=1.15,<2", "pytest"]
+
 [tool.maturin]
 manifest-path = "../crates/py/Cargo.toml"
 module-name = "ride._native"

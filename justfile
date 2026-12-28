@@ -42,8 +42,9 @@ fetch-sdc:
     cd {{sdc}} && if [ -e gnss_log.txt.zip ]; then unzip -oq gnss_log.txt.zip && rm gnss_log.txt.zip; fi
     cd {{sdc}} && [ -e orbits.rnx ] || curl -sfL {{sdc_orbits}} | gunzip > orbits.rnx
 
+# Install the versions in `python/uv.lock`. `ride` is always rebuilt: `uv` doesn't see when its Rust changes.
 python-env:
-    cd python && uv venv -q --allow-existing .venv && uv pip install -q --python .venv maturin pytest && uv pip install -q --python .venv -e '.[experiments]'
+    cd python && uv sync -q --locked --extra experiments --reinstall-package ride
 
 apk:
     cd android && ./gradlew :app:assembleDebug
