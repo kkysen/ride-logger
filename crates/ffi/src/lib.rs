@@ -233,15 +233,19 @@ pub struct TimelineSegment {
 impl From<ride_fusion::fusion::Segment> for TimelineSegment {
     fn from(s: ride_fusion::fusion::Segment) -> Self {
         use ride_fusion::fusion::Doing;
+        let line = match &s.doing {
+            Doing::Subway { line } => line.as_ref(),
+            _ => None,
+        };
         TimelineSegment {
-            start_ns: s.start_ns,
-            end_ns: s.end_ns,
-            walking: !matches!(s.doing, Doing::Subway { .. }),
-            label: match s.doing {
             is_line: line.is_some(),
             color: line
                 .and_then(|l| l.color)
                 .map(|[r, g, b]| u32::from_be_bytes([0, r, g, b])),
+            start_ns: s.start_ns,
+            end_ns: s.end_ns,
+            walking: !matches!(s.doing, Doing::Subway { .. }),
+            label: match s.doing {
                 Doing::Walking => "walking".to_string(),
                 Doing::Stairs { up: true } => "stairs up".to_string(),
                 Doing::Stairs { up: false } => "stairs down".to_string(),
@@ -1048,6 +1052,137 @@ pub struct ReplayPosition {
     pub speed_mps: Option<f64>,
     #[prost(double, optional, tag = "6")]
     pub accel_mps2: Option<f64>,
+    /// No good GPS fix is within [`ESTIMATED_NS`]: the place is worked out, along the track if on a train.
+    #[prost(bool, tag = "7")]
+    pub estimated: bool,
+    /// Traveled since the ride's start.
+    #[prost(double, tag = "8")]
+    pub distance_m: f64,
+}
+
+/// See [`ReplayPosition::estimated`].
+const ESTIMATED_NS: i64 = 10_000_000_000;
+
+/// Something at its most, and when (see [`RideStats`]).
+#[derive(Clone, PartialEq, uniffi::Record, prost::Message)]
+pub struct RidePeak {
+    #[prost(double, tag = "1")]
+    pub value: f64,
+    #[prost(int64, tag = "2")]
+    pub at_ns: i64,
+}
+
+/// From one station's departure to the stop at the next (see `ride_fusion::stats::Run`).
+#[derive(Clone, PartialEq, uniffi::Record, prost::Message)]
+pub struct RideRun {
+    #[prost(string, tag = "1")]
+    pub from: String,
+    #[prost(string, tag = "2")]
+    pub to: String,
+    #[prost(int64, tag = "3")]
+    pub from_ns: i64,
+    #[prost(int64, tag = "4")]
+    pub to_ns: i64,
+    #[prost(double, tag = "5")]
+    pub distance_m: f64,
+    #[prost(double, tag = "6")]
+    pub average_mps: f64,
+    #[prost(message, optional, tag = "7")]
+    pub top: Option<RidePeak>,
+}
+
+/// A ride in numbers (see `ride_fusion::stats::Stats`, which says what each is).
+#[derive(Clone, PartialEq, uniffi::Record, prost::Message)]
+pub struct RideStats {
+    #[prost(double, tag = "1")]
+    pub seconds: f64,
+    #[prost(double, tag = "2")]
+    pub distance_m: f64,
+    #[prost(double, tag = "3")]
+    pub moving_s: f64,
+    #[prost(double, tag = "4")]
+    pub still_s: f64,
+    #[prost(double, optional, tag = "5")]
+    pub moving_mps: Option<f64>,
+    #[prost(message, optional, tag = "6")]
+    pub top: Option<RidePeak>,
+    /// A speed too unsure to be the top was faster.
+    #[prost(bool, tag = "7")]
+    pub maybe_faster: bool,
+    #[prost(message, optional, tag = "8")]
+    pub speeding_up: Option<RidePeak>,
+    #[prost(message, optional, tag = "9")]
+    pub from_stop: Option<RidePeak>,
+    #[prost(message, optional, tag = "10")]
+    pub braking: Option<RidePeak>,
+    #[prost(message, optional, tag = "11")]
+    pub to_30_mph: Option<RidePeak>,
+    #[prost(message, optional, tag = "12")]
+    pub to_50_kmh: Option<RidePeak>,
+    #[prost(uint32, tag = "13")]
+    pub stops: u32,
+    #[prost(double, optional, tag = "14")]
+    pub average_dwell_s: Option<f64>,
+    #[prost(message, optional, tag = "15")]
+    pub longest_dwell: Option<RidePeak>,
+    /// From stopping to the doors opening, how long they stood open, and from their closing to moving (averages).
+    #[prost(double, optional, tag = "16")]
+    pub to_open_s: Option<f64>,
+    #[prost(double, optional, tag = "17")]
+    pub open_s: Option<f64>,
+    #[prost(double, optional, tag = "18")]
+    pub to_move_s: Option<f64>,
+    #[prost(message, repeated, tag = "19")]
+    pub runs: Vec<RideRun>,
+}
+
+impl From<ride_fusion::stats::Peak> for RidePeak {
+    fn from(p: ride_fusion::stats::Peak) -> Self {
+        RidePeak {
+            value: p.value,
+            at_ns: p.at_ns,
+        }
+    }
+}
+
+impl From<ride_fusion::stats::Run> for RideRun {
+    fn from(r: ride_fusion::stats::Run) -> Self {
+        RideRun {
+            average_mps: r.average_mps(),
+            from: r.from,
+            to: r.to,
+            from_ns: r.from_ns,
+            to_ns: r.to_ns,
+            distance_m: r.distance_m,
+            top: r.top.map(RidePeak::from),
+        }
+    }
+}
+
+impl From<ride_fusion::stats::Stats> for RideStats {
+    fn from(s: ride_fusion::stats::Stats) -> Self {
+        RideStats {
+            seconds: s.seconds,
+            distance_m: s.distance_m,
+            moving_s: s.moving_s,
+            still_s: s.still_s,
+            moving_mps: s.moving_mps,
+            top: s.top.map(RidePeak::from),
+            maybe_faster: s.maybe_faster,
+            speeding_up: s.speeding_up.map(RidePeak::from),
+            from_stop: s.from_stop.map(RidePeak::from),
+            braking: s.braking.map(RidePeak::from),
+            to_30_mph: s.to_30_mph.map(RidePeak::from),
+            to_50_kmh: s.to_50_kmh.map(RidePeak::from),
+            stops: s.stops,
+            average_dwell_s: s.average_dwell_s,
+            longest_dwell: s.longest_dwell.map(RidePeak::from),
+            to_open_s: s.doors.map(|d| d.to_open_s),
+            open_s: s.doors.map(|d| d.open_s),
+            to_move_s: s.doors.map(|d| d.to_move_s),
+            runs: s.runs.into_iter().map(RideRun::from).collect(),
+        }
+    }
 }
 
 /// A past ride replayed and smoothed over all of it (`ride_fusion::replay`), for its map and graph.
@@ -1073,6 +1208,9 @@ pub struct RideReplay {
     /// What was left out because it couldn't be read, and why.
     #[prost(string, repeated, tag = "8")]
     pub problems: Vec<String>,
+    /// Always there.
+    #[prost(message, optional, tag = "9")]
+    pub stats: Option<RideStats>,
 }
 
 /// A hash of the Rust that decides what a replay gives (see `build.rs`): app builds that don't change it
@@ -1181,10 +1319,17 @@ pub fn replay_session(
             })
         })
         .collect();
+    let estimated = |t: i64| {
+        let i = r.good_fix_ns.partition_point(|&f| f < t - ESTIMATED_NS);
+        r.good_fix_ns.get(i).is_none_or(|&f| f > t + ESTIMATED_NS)
+    };
+    let mut covered = ride_fusion::stats::Traveled::new(&r.smoothed);
     let positions = r
         .map_path(1_000_000_000)
         .into_iter()
         .map(|(p, s)| ReplayPosition {
+            estimated: estimated(p.elapsed_realtime_ns),
+            distance_m: covered.until(p.elapsed_realtime_ns),
             elapsed_realtime_ns: p.elapsed_realtime_ns,
             lat: p.lat,
             lon: p.lon,
@@ -1193,7 +1338,9 @@ pub fn replay_session(
             accel_mps2: s.map(|s| s.accel_mps2),
         })
         .collect();
+    let stats = ride_fusion::stats::stats(&r.smoothed, &r.stops, &r.timeline);
     let replay = RideReplay {
+        stats: Some(stats.into()),
         positions,
         problems: r.problems,
         smoothed: r.smoothed.into_iter().map(SmoothedSpeed::from).collect(),
