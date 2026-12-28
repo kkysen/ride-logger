@@ -29,7 +29,7 @@ use crate::car_beacons::{self, CarReading, CarTracker};
 use crate::doors::ChimeCars;
 use crate::doors::{DoorCycle, DoorDetector};
 use crate::heard::Heard;
-use crate::live_speed::{Estimate, LiveSpeedEstimator, Passed, Settling};
+use crate::live_speed::{Estimate, LiveSpeedEstimator, Passed, Settling, surely_moving};
 use crate::position::{PositionEstimate, PositionInput, smooth};
 use crate::satellites::Satellites;
 use crate::stations::{self, CarType, Station};
@@ -516,9 +516,11 @@ impl Pending {
     }
 }
 
-/// A fix at least this fast (m/s), this near in time (s), is a train not at a stop (see [`Fusion::fast_by_gnss`]).
-const FAST_MPS: f64 = 5.0;
-const FAST_NEAR_S: f64 = 1.5;
+/// A fix surely moving from this long before to this long after (s) a stop says it wasn't one
+/// (see [`Fusion::moving_by_gnss`]). Any longer before, a train braking for it still moves.
+const MOVING_FIX_NEAR_S: (f64, f64) = (0.5, 1.5);
+/// The sigma (m/s) of a fix's speed that comes without one.
+const UNKNOWN_SPEED_SIGMA_MPS: f64 = 2.0;
 
 /// See [`Fusion::stop_by_gnss`]: standing is under this speed (m/s), for this long (s), and leaving over this (m/s),
 /// within this (m) of the station, a railroad's or a tram's: a long train's rider can be far from its middle.
@@ -976,8 +978,8 @@ pub struct Fusion {
     stop_detector: StopDetector,
     train_stops: Vec<(train_stops::Stop, Option<&'static Station>, bool)>,
     departures: Vec<i64>,
-    /// When GNSS had the train going fast (see [`Self::fast_by_gnss`]).
-    fast_fixes: Vec<i64>,
+    /// When GNSS was sure the train moved (see [`Self::moving_by_gnss`]).
+    moving_fixes: Vec<i64>,
     /// Since when GNSS has had it standing, and whether that's been found a stop (see [`Self::stop_by_gnss`]).
     gnss_stand: Option<(i64, bool)>,
     /// Weaker starts ([`train_stops::Event::Started`]), only for ending a likely stop.
@@ -1132,7 +1134,7 @@ impl Fusion {
             stop_detector: StopDetector::new(),
             train_stops: Vec::new(),
             departures: Vec::new(),
-            fast_fixes: Vec::new(),
+            moving_fixes: Vec::new(),
             gnss_stand: None,
             starts: Vec::new(),
             lurches: Vec::new(),
@@ -2888,9 +2890,10 @@ impl Fusion {
         }
         if let Pending::Fix(f) = &input
             && f.coasted_s.is_none()
-            && f.speed.is_some_and(|v| v > FAST_MPS)
+            && f.speed
+                .is_some_and(|v| surely_moving(v, f.speed_sigma.unwrap_or(UNKNOWN_SPEED_SIGMA_MPS)))
         {
-            self.fast_fixes.push(t_ns);
+            self.moving_fixes.push(t_ns);
         }
         if let Pending::Fix(f) = &input {
             self.stop_by_gnss(t_ns, f);
@@ -2951,8 +2954,8 @@ impl Fusion {
         };
         for event in stop_events {
             match event {
-                train_stops::Event::Stopped(stop) if self.fast_by_gnss(stop.t_ns) => {}
-                train_stops::Event::Likely(stop) if self.fast_by_gnss(stop.t_ns) => {}
+                train_stops::Event::Stopped(stop) if self.moving_by_gnss(stop.t_ns) => {}
+                train_stops::Event::Likely(stop) if self.moving_by_gnss(stop.t_ns) => {}
                 train_stops::Event::Stopped(stop) => {
                     // Found [`train_stops::SEP_S`] late: it ends the leg only if it came after the leg began.
                     if self.leg_since_ns.is_some_and(|l| stop.t_ns > l) {
@@ -3089,7 +3092,12 @@ impl Fusion {
     }
 
     /// A door cycle found at `t_ns`: the train stood from [`DWELL_SURE_S`] before its closing to the closing.
+    /// Unless GNSS had it moving then: doors only sound like that (Mon Nov 23, 2:47 pm, at 19 mph).
     fn on_door_cycle(&mut self, t_ns: i64, cycle: DoorCycle) {
+        let stood = cycle.close_ns - (DWELL_SURE_S * 1e9) as i64;
+        if self.moved_by_gnss(stood, cycle.close_ns) {
+            return;
+        }
         self.door_cycles.push(cycle);
         self.confirm_stops(t_ns, cycle.close_ns);
         let station = self.station_now(t_ns);
@@ -3108,11 +3116,7 @@ impl Fusion {
                 },
             ));
         }
-        self.hold_standing(
-            t_ns,
-            cycle.close_ns - (DWELL_SURE_S * 1e9) as i64,
-            cycle.close_ns,
-        );
+        self.hold_standing(t_ns, stood, cycle.close_ns);
     }
 
     /// Stops the lurch detector missed, found from their doors: underground, a closing with a departure right after,
@@ -3158,7 +3162,18 @@ impl Fusion {
                 .filter(|(s, ..)| s.t_ns > departed)
                 .min_by_key(|(s, ..)| s.t_ns);
             let named = self.station_at(departed.min(close));
-            let (Some(at), Some(&(_, Some(prev), true))) = (named, before) else {
+            let prev = match before {
+                Some(&(_, station, in_subway)) => station.filter(|_| in_subway),
+                // The first stop after boarding: the station named there (103 St, Wed Oct 21, 6:21 pm).
+                None => self
+                    .station_history()
+                    .iter()
+                    .rev()
+                    .find(|n| n.0 < from)
+                    .filter(|n| n.1 > close - s_ns(RECORD_MAX_DWELL_S))
+                    .map(|n| n.2),
+            };
+            let (Some(at), Some(prev)) = (named, prev) else {
                 continue;
             };
             let next_is_it = after
@@ -3806,12 +3821,20 @@ impl Fusion {
         }
     }
 
-    /// Whether GNSS had the train moving fast at `t_ns`, so nothing felt then is a stop:
+    /// Whether GNSS was sure the train moved at `t_ns`, so nothing felt then is a stop:
     /// 10 of the 11 stops listed on Amtrak were at up to 123 mph (Thu Dec 24, 1:42 pm).
-    fn fast_by_gnss(&self, t_ns: i64) -> bool {
-        let near = (FAST_NEAR_S * 1e9) as i64;
-        let i = self.fast_fixes.partition_point(|&at| at < t_ns - near);
-        self.fast_fixes.get(i).is_some_and(|&at| at <= t_ns + near)
+    fn moving_by_gnss(&self, t_ns: i64) -> bool {
+        let (before, after) = MOVING_FIX_NEAR_S;
+        let (from, to) = (t_ns - (before * 1e9) as i64, t_ns + (after * 1e9) as i64);
+        let i = self.moving_fixes.partition_point(|&at| at < from);
+        self.moving_fixes.get(i).is_some_and(|&at| at <= to)
+    }
+
+    /// Whether GNSS was sure the train moved between these times, by more than one fix.
+    fn moved_by_gnss(&self, from: i64, to: i64) -> bool {
+        let first = self.moving_fixes.partition_point(|&at| at < from);
+        let after = self.moving_fixes.partition_point(|&at| at <= to);
+        after > first + 1
     }
 
     /// Whether a lurch at `t_ns` comes within [`LIKELY_AFTER_DEPARTURE_S`] after the last departure found.
@@ -4063,6 +4086,9 @@ impl Fusion {
 
     /// The train stood still from `from` to `to`, found at `t_ns`: the speed is zero there, measured.
     fn hold_standing(&mut self, t_ns: i64, from: i64, to: i64) {
+        if self.moved_by_gnss(from, to) {
+            return;
+        }
         // Since the speed was last measured, the IMU alone carried it, and its error there is mostly a constant
         // leak (gravity through a small tilt, or bias), which grows linearly: take it out of the forward samples
         // as a ramp from nothing then to all of it at the closing, and all of it after.

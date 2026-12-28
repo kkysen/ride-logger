@@ -174,6 +174,17 @@ const MAX_DT_S: f64 = 0.1;
 const STILL_WINDOW_S: f64 = 0.5;
 const STILL_STD_MPS2: f64 = 0.04;
 const STILL_S: f64 = 2.0;
+/// GNSS is sure the train moves when its speed less this many sigmas is over this (m/s).
+const MOVING_SIGMAS: f64 = 2.0;
+const MOVING_MPS: f64 = 1.5;
+/// And says so for this long after (s).
+const MOVING_NEAR_S: f64 = 2.0;
+
+/// Whether a GNSS speed and its sigma (m/s) are sure the train moves, whatever the phone feels:
+/// it can lie as still on smooth track, and a lurch is no stop.
+pub(crate) fn surely_moving(speed_mps: f64, sigma_mps: f64) -> bool {
+    speed_mps - MOVING_SIGMAS * sigma_mps > MOVING_MPS
+}
 const GRAVITY_TAU_STILL_S: f64 = 0.5;
 /// Moving with recent GNSS, which gives the vehicle's own acceleration to subtract: short enough to follow the gyro's
 /// drift (at 600 s, gravity drifted far enough on a ride to leak 1.5 to 3.5 m/s^2 into the along-track acceleration).
@@ -907,8 +918,14 @@ impl LiveSpeedEstimator {
         }
 
         let was_stopped = self.stopped;
-        self.stopped =
-            self.still_since_ns != 0 && (t_ns - self.still_since_ns) as f64 * 1e-9 >= STILL_S;
+        // A 16 mph crawl by GNSS read as 0.3 m/s, 2 s at a time (Mon Nov 23, 2:47 pm, before Broadway).
+        let moving = self.last_gnss_speed.is_some_and(|(at, v)| {
+            ((t_ns - at) as f64 * 1e-9).abs() <= MOVING_NEAR_S
+                && surely_moving(v.abs(), self.last_gnss_sigma)
+        });
+        self.stopped = self.still_since_ns != 0
+            && (t_ns - self.still_since_ns) as f64 * 1e-9 >= STILL_S
+            && !moving;
         if self.stopped {
             if !was_stopped {
                 self.learn_gyro_bias(t_ns);
