@@ -55,13 +55,15 @@ class MapStyleTest {
     }
 
     @Test
-    fun nothingWaitsForFontsWithNoNetwork() {
+    fun localStationsAndRoutesNeedNoNetworkFonts() {
         val style = style(false)
         assertFalse(style.has("sprite"))
-        val withNames = style.layers().filter { it.get("type").asString == "symbol" }.map { it.get("source").asString }.toSet()
+        val withNames = style.layers().filter { it.getAsJsonObject("layout")?.has("text-field") == true }.map { it.get("source").asString }.toSet()
         val drawn = style.layers().filter { it.get("type").asString != "symbol" }.mapNotNull { it.get("source")?.asString }.toSet()
         assertEquals(setOf("openmaptiles"), withNames intersect drawn)
-        assertFalse("icon-image" in style.toString())
+        val local = style.layers().single { it.id() == "bundled-name" }
+        assertTrue(local.getAsJsonObject("layout").get("icon-image").toString().contains("station:"))
+        assertEquals("bundled-corridors", local.get("source").asString)
     }
 
     @Test
@@ -71,7 +73,7 @@ class MapStyleTest {
         assertEquals(light.map { it.id() }, dark.map { it.id() })
         for ((a, b) in light zip dark) {
             // The ride and the lines' colors are the same in both.
-            if (a.id() == "bundled-corridor" || a.id() == PINS_SOURCE || a.id().startsWith("route-") || a.id().startsWith("underground-")) continue
+            if (a.id() == "bundled-name" || a.id() == "bundled-corridor" || a.id() == PINS_SOURCE || a.id().startsWith("route-") || a.id().startsWith("underground-")) continue
             assertTrue(a.id(), a.get("paint") != b.get("paint"))
         }
     }

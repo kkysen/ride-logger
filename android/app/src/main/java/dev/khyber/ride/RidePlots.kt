@@ -64,10 +64,10 @@ internal fun PlotTabs(shown: Plot, onSelect: (Plot) -> Unit, modifier: Modifier 
 }
 
 @Composable
-internal fun LivePlot(shown: Plot, compact: Boolean) {
+internal fun LivePlot(shown: Plot, compact: Boolean, showTaps: Boolean = true) {
     when (shown) {
-        Plot.Graph -> LiveGraphPanel(compact)
-        Plot.Map -> LiveMapPanel(compact)
+        Plot.Graph -> LiveGraphPanel(compact, showTaps)
+        Plot.Map -> LiveMapPanel(compact, showTaps)
     }
 }
 

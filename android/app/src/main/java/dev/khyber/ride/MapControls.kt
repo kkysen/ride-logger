@@ -1,6 +1,7 @@
 package dev.khyber.ride
 
 import android.view.HapticFeedbackConstants
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -19,10 +20,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -30,6 +29,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalView
@@ -85,11 +85,12 @@ internal fun BoxScope.MapTools(
     height: Dp,
     acceleration: Boolean,
     scale: SpeedScale,
+    hasRoute: Boolean,
+    camera: MapCamera,
     onFollow: () -> Unit,
     onFit: () -> Unit,
     onLayers: () -> Unit,
-    onZoomIn: () -> Unit,
-    onZoomOut: () -> Unit,
+    onZoom: (Double) -> Unit,
 ) {
     val card = RoundedCornerShape(16.dp)
     val inset = if (compact) 8.dp else 12.dp
@@ -103,11 +104,11 @@ internal fun BoxScope.MapTools(
             shadowElevation = 2.dp,
         ) {
             Row(
-                Modifier.heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 6.dp),
+                Modifier.heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Column(Modifier.width(108.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Column(Modifier.width(112.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         if (acceleration) "Acceleration" else "Speed",
                         style = MaterialTheme.typography.labelLarge,
@@ -116,6 +117,12 @@ internal fun BoxScope.MapTools(
                     )
                     Row(Modifier.fillMaxWidth().height(6.dp).clip(card)) {
                         colors.forEach { Box(Modifier.weight(1f).height(6.dp).background(it.color)) }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        val style = MaterialTheme.typography.labelSmall
+                        Text(if (acceleration) colors.first().label else "0", style = style)
+                        Text(if (acceleration) Units.accelUnit else Units.speedUnit, style = style)
+                        Text(colors.last().label, style = style)
                     }
                 }
                 RideGlyph(RideIcon.Layers)
@@ -126,28 +133,54 @@ internal fun BoxScope.MapTools(
         Modifier.align(Alignment.TopEnd).padding(inset),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        // Shown before there's a route too, so the zoom buttons don't move when the first fix comes.
         Surface(shape = card, shadowElevation = 3.dp) {
             Column {
                 if (live) {
                     RideIconButton(
                         RideIcon.Locate, if (follow) "Center on current position" else "Resume following",
-                        onClick = onFollow, selected = follow,
+                        onClick = onFollow, selected = follow, enabled = hasRoute || !follow,
                     )
                 }
                 if (!live || (!compact && height >= 140.dp)) {
-                    RideIconButton(RideIcon.Fit, "Show the whole route", onFit)
+                    RideIconButton(RideIcon.Fit, "Show the whole route", onFit, enabled = hasRoute)
                 }
             }
         }
         if (!compact && height >= 265.dp) {
             Surface(shape = card, shadowElevation = 3.dp) {
                 Column {
-                    RideIconButton(RideIcon.Plus, "Zoom in", onZoomIn)
-                    RideIconButton(RideIcon.Minus, "Zoom out", onZoomOut)
+                    RideIconButton(RideIcon.Plus, "Zoom in", { onZoom(1.0) })
+                    RideIconButton(RideIcon.Minus, "Zoom out", { onZoom(-1.0) })
                 }
             }
         }
     }
+    Column(Modifier.align(Alignment.BottomStart)) {
+        if (!compact && height >= 185.dp) {
+            val bar = camera.scale(Units.imperialDistance)
+            val ink = MaterialTheme.colorScheme.onSurface
+            Column(
+                Modifier.padding(start = inset, bottom = 6.dp)
+                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.90f), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(Units.distance(bar.metres), style = MaterialTheme.typography.labelSmall)
+                Canvas(Modifier.width(bar.widthDp.dp).height(5.dp)) {
+                    val stroke = 1.5.dp.toPx()
+                    val y = size.height - stroke / 2
+                    drawLine(ink, Offset(0f, y), Offset(size.width, y), stroke)
+                    for (x in listOf(0f, size.width)) drawLine(ink, Offset(x, 0f), Offset(x, y), stroke)
+                }
+            }
+        }
+        Credits()
+    }
+}
+
+@Composable
+private fun Credits() {
     val uri = LocalUriHandler.current
     val haptic = LocalView.current
     val credits = remember(uri, haptic) {
@@ -162,12 +195,14 @@ internal fun BoxScope.MapTools(
             append(" ")
             credit("© OpenMapTiles", "https://www.openmaptiles.org/")
             append(" ")
-            credit("© OpenStreetMap contributors", "https://www.openstreetmap.org/copyright")
+            credit("© OpenStreetMap", "https://www.openstreetmap.org/copyright")
+            append(" ")
+            credit("MTA", "https://data.ny.gov/d/s692-irgq")
         }
     }
     Text(
         credits,
-        Modifier.align(Alignment.BottomStart)
+        Modifier
             .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.94f), RoundedCornerShape(topEnd = 8.dp))
             .padding(horizontal = 8.dp, vertical = 3.dp),
         style = MaterialTheme.typography.labelSmall,
@@ -175,74 +210,87 @@ internal fun BoxScope.MapTools(
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun MapLayers(
-    scale: SpeedScale,
-    chosenScale: SpeedScale?,
-    colorByAccel: Boolean,
-    hasGps: Boolean,
-    showGps: Boolean,
-    onScale: (SpeedScale?) -> Unit,
-    onColor: (Boolean) -> Unit,
-    onGps: () -> Unit,
-    onDismiss: () -> Unit,
-) {
+internal fun MapLayers(scale: SpeedScale, controls: RideMapState, hasGps: Boolean, onDismiss: () -> Unit) {
+    val colorByAccel = controls.byAccel
     val colors = bands(scale, colorByAccel)
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Legend", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
-                RideIconButton(RideIcon.Close, "Close", onDismiss)
-            }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(!colorByAccel, hapticClick { onColor(false) }, label = { Text("Speed") })
-                FilterChip(colorByAccel, hapticClick { onColor(true) }, label = { Text("Acceleration") })
-            }
-            if (!colorByAccel) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(chosenScale == null, hapticClick { onScale(null) }, label = { Text("Auto scale") })
-                    for (choice in SpeedScale.entries) {
-                        FilterChip(
-                            chosenScale == choice, hapticClick { onScale(choice) },
-                            label = { Text(speedScaleName(choice).replaceFirstChar { it.uppercase() }) },
-                        )
-                    }
-                }
-            }
-            Text(
-                if (colorByAccel) Units.accelUnit else "${Units.speedUnit} · ${speedScaleName(scale)}",
-                style = MaterialTheme.typography.titleMedium,
-            )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                colors.forEach { band ->
-                    Row(
-                        Modifier.width(if (colorByAccel) 100.dp else 76.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Box(Modifier.size(20.dp, 12.dp).background(band.color, RoundedCornerShape(4.dp)))
-                        Text(band.label, style = MaterialTheme.typography.bodyMedium)
-                    }
-                }
-            }
-            Text(
-                "dark gray: no live speed · dashed: no GPS (tunnel)",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (hasGps) {
-                FilterChip(showGps, hapticClick(onGps), label = { Text("Show GPS fixes") })
-            }
-            Text("Tap the route to inspect", style = MaterialTheme.typography.bodyMedium)
+    RideSheet("Legend", onDismiss) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(!colorByAccel, hapticClick { controls.byAccel = false }, label = { Text("Speed") })
+            FilterChip(colorByAccel, hapticClick { controls.byAccel = true }, label = { Text("Acceleration") })
         }
+        if (!colorByAccel) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(controls.scale == null, hapticClick { controls.scale = null }, label = { Text("Auto scale") })
+                for (choice in SpeedScale.entries) {
+                    FilterChip(
+                        controls.scale == choice, hapticClick { controls.scale = choice },
+                        label = { Text(speedScaleName(choice).replaceFirstChar { it.uppercase() }) },
+                    )
+                }
+            }
+        }
+        Text(
+            if (colorByAccel) Units.accelUnit else "${Units.speedUnit} · ${speedScaleName(scale)}",
+            style = MaterialTheme.typography.titleMedium,
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            colors.forEach { band ->
+                Row(
+                    Modifier.width(if (colorByAccel) 100.dp else 76.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(Modifier.size(20.dp, 12.dp).background(band.color, RoundedCornerShape(4.dp)))
+                    Text(band.label, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        }
+        Column {
+            if (hasGps) SettingSwitch("Show GPS fixes", controls.gps) { controls.gps = it }
+            SettingSwitch("Train line colors", controls.rails.lines) { controls.rails = controls.rails.copy(lines = it) }
+            SettingSwitch("Actual train tracks", controls.rails.tracks) { controls.rails = controls.rails.copy(tracks = it) }
+            SettingSwitch("Station names", controls.rails.stations) { controls.rails = controls.rails.copy(stations = it) }
+        }
+        val note = MaterialTheme.typography.bodySmall
+        val muted = MaterialTheme.colorScheme.onSurfaceVariant
+        Text("A dashed line joins recorded sections when the route between them is unknown, such as without GPS.", style = note, color = muted)
+        if (!colorByAccel) {
+            Text("Dark gray shows parts of your ride where speed isn't available.", style = note, color = muted)
+        }
+        Text("Tap the route to inspect", style = MaterialTheme.typography.bodyMedium)
     }
+}
+
+@Composable
+internal fun MapWaiting(modifier: Modifier) {
+    Surface(modifier, color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f), shape = MaterialTheme.shapes.small) {
+        Text("Browse the map while we wait for your first location.", Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+internal fun StationSummary(station: StationLabel, onClear: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(station.name, style = MaterialTheme.typography.titleMedium)
+            if (station.routes.isNotBlank()) Text(station.routes, style = MaterialTheme.typography.bodyMedium)
+        }
+        RideIconButton(RideIcon.Close, "Close station info", onClear)
+    }
+}
+
+@Composable
+internal fun StationPopup(station: StationLabel, onClear: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onClear,
+        title = { Text(station.name) },
+        text = { Text(station.routes) },
+        confirmButton = { HapticButton(onClick = onClear) { Text("Close") } },
+    )
 }
 
 private fun speedText(mps: Double?) = mps?.let { "%.1f".format(Units.speed(it)) + " " + Units.speedUnit } ?: "Unknown"
@@ -252,6 +300,7 @@ private fun accelText(mps2: Double?) = mps2?.let { "%+.2f".format(Units.accel(it
 internal fun PointSummary(
     shown: MapSelection,
     clock: RideClock,
+    label: String,
     selected: Boolean,
     onDetails: () -> Unit,
     onClear: () -> Unit,
@@ -265,7 +314,7 @@ internal fun PointSummary(
         ) {
             Column(Modifier.weight(1f)) {
                 Text(
-                    (if (selected) "Selected point" else "Latest fix") + " · " + clock.time(point.timeMs),
+                    label + " · " + clock.time(point.timeMs),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -282,11 +331,11 @@ internal fun PointSummary(
 }
 
 @Composable
-internal fun PointDetails(shown: MapSelection, clock: RideClock, selected: Boolean, onDismiss: () -> Unit) {
+internal fun PointDetails(shown: MapSelection, clock: RideClock, label: String, onDismiss: () -> Unit) {
     val p = shown.point
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (selected) "Selected point" else "Latest fix") },
+        title = { Text(label) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(clock.time(p.timeMs), style = MaterialTheme.typography.titleLarge)

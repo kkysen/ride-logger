@@ -2,7 +2,6 @@ package dev.khyber.ride
 
 import android.util.Log
 import android.widget.FrameLayout
-import android.widget.TextView
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -12,10 +11,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,11 +34,13 @@ import uniffi.ride_ffi.speedScaleForTopSpeed
  * Dragging the map stops following; "Follow" resumes it. Tapping the path shows the speed and acceleration there.
  */
 @Composable
-fun LiveMapPanel(compact: Boolean) {
+fun LiveMapPanel(compact: Boolean, showTaps: Boolean = true) {
+    val state by RecorderService.state.collectAsStateWithLifecycle()
     val points by LiveTrack.points.collectAsStateWithLifecycle()
     val underground by LiveTrack.underground.collectAsStateWithLifecycle()
     val marks by RecorderService.marks.collectAsStateWithLifecycle()
-    val taps = remember(marks) {
+    val taps = remember(marks, showTaps) {
+        if (!showTaps) return@remember emptyList()
         marks.filter { !it.deleted }.map { m ->
             TapMark(m.receivedNs, m.wallMs, kindLabel(m.kind) + if (m.text.isNotEmpty()) ": ${m.text}" else "")
         }
@@ -69,12 +70,15 @@ fun LiveMapPanel(compact: Boolean) {
             emptyList()
         }
     }
-    TrackMapPanel(points, live = true, rememberLiveClock(), compact, underground = underground, taps = placed)
+    TrackMapPanel(
+        points, state.recording, rememberLiveClock(), compact, underground = underground, taps = placed,
+        controls = LocalLiveMapState.current ?: rememberRideMapState(state.recording, state.sessionId),
+    )
 }
 
 /** Keep the same controls, color scales, and tap inspection across live and replay views. */
 @Composable
-fun TrackMapPanel(
+internal fun TrackMapPanel(
     points: PagedList<LiveTrack.Point>,
     live: Boolean,
     clock: RideClock,
@@ -82,15 +86,16 @@ fun TrackMapPanel(
     gpsFixes: List<LiveTrack.Point> = emptyList(),
     underground: List<List<LiveTrack.Point>> = emptyList(),
     taps: List<Pair<TapMark, LiveTrack.Point>> = emptyList(),
+    controls: RideMapState = rememberRideMapState(live),
 ) {
     val last = latestPoint(points, underground)
-    if (last == null) {
+    if (last == null && !live) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 RideGlyph(RideIcon.Map, tint = MaterialTheme.colorScheme.primary)
-                Text(if (live) "No route yet" else "No route for this ride", style = MaterialTheme.typography.titleMedium)
+                Text("No route for this ride", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    if (live) "GPS may not reach underground." else "No GPS fixes on this ride.",
+                    "No GPS fixes on this ride.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -98,13 +103,13 @@ fun TrackMapPanel(
         }
         return
     }
-    var follow by remember { mutableStateOf(live) }
+    val follow = controls.mode == CameraMode.Follow
+    var station by remember { mutableStateOf<StationLabel?>(null) }
+    var failed by remember { mutableStateOf(false) }
     var selection by remember { mutableStateOf<MapSelection?>(null) }
     var showLayers by remember { mutableStateOf(false) }
     var details by remember { mutableStateOf(false) }
-    var chosenScale by rememberSaveable { mutableStateOf<SpeedScale?>(null) }
-    var colorByAccel by rememberSaveable { mutableStateOf(false) }
-    var showGps by rememberSaveable { mutableStateOf(false) }
+    val chosenScale = controls.scale
     val topSpeed = remember { PagedList.Max<LiveTrack.Point> { it.speedMps } }
     val tunnelTop = remember(underground) {
         underground.asSequence().flatten().mapNotNull { it.speedMps }.maxOrNull()
@@ -140,83 +145,130 @@ fun TrackMapPanel(
             }?.let { MapSelection(it) }
         }
     }
-    val shown = selected ?: MapSelection(last)
+    val shown = selected ?: last?.let { MapSelection(it) }
+    val label = when {
+        selected != null -> "Selected point"
+        !live -> "End of ride"
+        last != null && last !== points.lastOrNull() -> "Last estimated spot"
+        else -> "Latest fix"
+    }
+    // A network fix can give the rider a useful neighborhood before there's any GPS.
+    // It never creates a route, measurement, or location dot.
+    val network = if (last == null) LiveSpeed.position?.collectAsStateWithLifecycle()?.value else null
+    val hint = network?.let { (lat, lon) -> MapCamera(lat, lon, 13.5) }
+    fun clearSelection() {
+        selection = null
+        station = null
+    }
     BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {
         val small = compact || maxHeight < 280.dp
         Column(Modifier.fillMaxSize()) {
             BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).clipToBounds()) {
                 val fit = { routeBounds(paths)?.let { fitCamera(it, maxWidth.value.toDouble(), maxHeight.value.toDouble()) } }
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { context ->
-                        // The map is made once, but its place in the screen can't be empty if that fails.
-                        FrameLayout(context).also { frame ->
-                            try {
-                                val camera = if (live) null else fit()
-                                map = factory.create(
-                                    context, lifecycle, dark, camera ?: MapCamera(last.lat, last.lon, FOLLOW_ZOOM),
-                                    onDrag = { follow = false },
-                                    onSelect = {
-                                        selection = it
-                                        if (it != null) follow = false
-                                    },
-                                ).also { frame.addView(it.view) }
-                            } catch (e: Throwable) {
-                                Health.report("map", e)
-                                frame.addView(TextView(context).apply { text = "Map failed to load:\n${Log.getStackTraceString(e)}" })
+                if (failed) {
+                    Column(Modifier.align(Alignment.Center).padding(horizontal = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("The map couldn't load. Your recording isn't affected.", style = MaterialTheme.typography.bodySmall)
+                        HapticOutlinedButton({ failed = false }) { Text("Try again") }
+                    }
+                } else {
+                    val initial = remember {
+                        when (controls.mode) {
+                            CameraMode.Fit -> fit()
+                            CameraMode.Browse -> controls.camera
+                            CameraMode.Follow -> last?.let { MapCamera(it.lat, it.lon, controls.camera?.zoom ?: FOLLOW_ZOOM) }
+                        } ?: hint ?: NETWORK_OVERVIEW
+                    }
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { context ->
+                            FrameLayout(context).also { frame ->
+                                try {
+                                    val callbacks = MapCallbacks(
+                                        onDrag = { controls.mode = CameraMode.Browse },
+                                        onSelect = {
+                                            station = null
+                                            selection = it
+                                            if (it != null) controls.mode = CameraMode.Browse
+                                        },
+                                        onStation = {
+                                            selection = null
+                                            station = it
+                                            controls.mode = CameraMode.Browse
+                                        },
+                                        onCamera = { controls.camera = it },
+                                        onError = { failed = true },
+                                    )
+                                    map = factory.create(context, lifecycle, dark, initial, callbacks).also { frame.addView(it.view) }
+                                } catch (e: Throwable) {
+                                    Health.report("map", e)
+                                    failed = true
+                                }
                             }
-                        }
-                    },
-                    update = {
-                        Health.guard("map") {
-                            map?.show(
-                                RouteFrame(
-                                    dark, points, underground, if (showGps) gpsFixes else emptyList(),
-                                    taps, last, selected, scale, colorByAccel, follow,
-                                ),
-                            )
-                        }
-                    },
-                    onRelease = { Health.guard("map") { map?.release() } },
-                )
-                MapTools(
-                    live, follow, compact, maxHeight, colorByAccel, scale,
-                    onFollow = {
-                        selection = null
-                        follow = true
-                        Health.guard("map") { map?.panTo(last) }
-                    },
-                    onFit = {
-                        selection = null
-                        follow = false
-                        Health.guard("map") { fit()?.let { map?.moveTo(it) } }
-                    },
-                    onLayers = { showLayers = true },
-                    onZoomIn = { Health.guard("map") { map?.zoomBy(1.0) } },
-                    onZoomOut = { Health.guard("map") { map?.zoomBy(-1.0) } },
-                )
+                        },
+                        update = {
+                            Health.guard("map") {
+                                map?.show(
+                                    RouteFrame(
+                                        dark, points, underground, if (controls.gps) gpsFixes else emptyList(),
+                                        taps, last, selected, scale, controls.byAccel, follow, controls.rails,
+                                    ),
+                                )
+                            }
+                        },
+                        onRelease = {
+                            Health.guard("map") { map?.release() }
+                            map = null
+                        },
+                    )
+                    LaunchedEffect(map, hint, follow) {
+                        if (follow && hint != null && hint != initial) Health.guard("map") { map?.moveTo(hint) }
+                    }
+                    MapTools(
+                        live, follow, compact, maxHeight, controls.byAccel, scale, last != null, controls.camera ?: initial,
+                        onFollow = {
+                            clearSelection()
+                            controls.mode = CameraMode.Follow
+                            if (last != null) Health.guard("map") { map?.panTo(last) }
+                        },
+                        onFit = {
+                            clearSelection()
+                            controls.mode = CameraMode.Fit
+                            Health.guard("map") { fit()?.let { map?.moveTo(it) } }
+                        },
+                        onLayers = { showLayers = true },
+                        onZoom = {
+                            if (!follow) controls.mode = CameraMode.Browse
+                            Health.guard("map") { map?.zoomBy(it) }
+                        },
+                    )
+                    if (small && last == null) {
+                        MapWaiting(Modifier.align(Alignment.TopStart))
+                    }
+                }
             }
             if (!small) {
-                PointSummary(shown, clock, selected != null, onDetails = { details = true }, onClear = { selection = null })
+                when {
+                    station != null -> StationSummary(station!!, ::clearSelection)
+                    shown != null -> PointSummary(shown, clock, label, selected != null, onDetails = { details = true }, onClear = ::clearSelection)
+                    else -> MapWaiting(Modifier.fillMaxWidth())
+                }
             }
         }
-        if (details || (small && selected != null)) {
-            PointDetails(shown, clock, selected != null) {
-                if (small) selection = null
+        if (small && station != null) {
+            StationPopup(station!!, ::clearSelection)
+        }
+        if (shown != null && (details || (small && selected != null))) {
+            PointDetails(shown, clock, label) {
+                if (small) clearSelection()
                 details = false
             }
         }
     }
-    if (showLayers) {
-        MapLayers(
-            scale, chosenScale, colorByAccel, gpsFixes.isNotEmpty(), showGps,
-            onScale = { chosenScale = it },
-            onColor = { colorByAccel = it },
-            onGps = { showGps = !showGps },
-            onDismiss = { showLayers = false },
-        )
-    }
+    if (showLayers) MapLayers(scale, controls, gpsFixes.isNotEmpty()) { showLayers = false }
 }
+
+// The same initial area as Sunlight, at network scale until a better camera is available.
+private val NETWORK_OVERVIEW = MapCamera(40.7681, -73.9815, 11.8)
 
 internal data class MapSelection(val point: LiveTrack.Point, val tap: TapMark? = null)
 

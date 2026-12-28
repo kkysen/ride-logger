@@ -3,7 +3,10 @@ package dev.khyber.ride
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan
+import kotlin.math.cos
 import kotlin.math.exp
+import kotlin.math.floor
+import kotlin.math.log10
 import kotlin.math.hypot
 import kotlin.math.ln
 import kotlin.math.log2
@@ -32,6 +35,24 @@ internal data class MapCamera(val lat: Double, val lon: Double, val zoom: Double
     private val worldDp = WORLD_DP * 2.0.pow(zoom)
     private val y = mercatorY(lat)
 
+    /** A round ground distance at the center latitude that fits the scale bar. */
+    fun scale(imperial: Boolean): MapScale {
+        val metresPerDp = 40_075_016.686 * cos(Math.toRadians(lat.coerceIn(-85.051129, 85.051129))) / worldDp
+        val span = 98 * metresPerDp
+        val unit = when {
+            !imperial -> 1.0
+            span < 1609.344 * 0.2 -> 0.3048
+            else -> 1609.344
+        }
+        val decade = 10.0.pow(floor(log10(span / unit))) * unit
+        val metres = when {
+            5 * decade <= span -> 5 * decade
+            2 * decade <= span -> 2 * decade
+            else -> decade
+        }
+        return MapScale(metres, metres / metresPerDp)
+    }
+
     /** Right of the center, in dp, in the nearest copy of the world. */
     fun rightDp(p: LiveTrack.Point): Double = (unwrapLon(p.lon, lon) - lon) / 360 * worldDp
 
@@ -42,6 +63,8 @@ internal data class MapCamera(val lat: Double, val lon: Double, val zoom: Double
     fun shows(p: LiveTrack.Point, widthDp: Double, heightDp: Double, part: Double = 1.0): Boolean =
         abs(rightDp(p)) <= widthDp / 2 * part && abs(belowDp(p)) <= heightDp / 2 * part
 }
+
+internal data class MapScale(val metres: Double, val widthDp: Double)
 
 /** The closest view of a whole route on a map this size, with room around it. */
 internal fun fitCamera(bounds: RouteBounds, widthDp: Double, heightDp: Double): MapCamera = with(bounds) {

@@ -16,7 +16,7 @@ internal val BUNDLED_RAILWAYS = listOf(RailRegion("bundled", "asset://railways.g
 private class MapColors(
     val land: String, val water: String, val park: String, val wood: String, val sand: String, val built: String,
     val civic: String, val building: String, val buildingEdge: String, val road: String, val roadEdge: String,
-    val motorway: String, val boundary: String, val rail: String, val station: String, val stationFill: String,
+    val motorway: String, val boundary: String, val rail: String, val tunnel: String, val station: String, val stationFill: String,
     val halo: String, val place: String, val street: String, val waterName: String, val gap: String, val gps: String,
     /** Around the ride, so it stands out from the map and from the railways it follows. */
     val outline: String,
@@ -25,7 +25,7 @@ private class MapColors(
 private val LIGHT = MapColors(
     land = "#f4f2eb", water = "#a8d9e9", park = "#c5e3b9", wood = "#98cda6", sand = "#f9ebc9", built = "#edeae4",
     civic = "#f3eadd", building = "#e7e4dc", buildingEdge = "#d0cec8", road = "#fffefb", roadEdge = "#dedbd2",
-    motorway = "#f8e6bf", boundary = "#a9a8a2", rail = "#5b59aa", station = "#2b3440", stationFill = "#ffffff",
+    motorway = "#f8e6bf", boundary = "#a9a8a2", rail = "#555c88", tunnel = "#6950b6", station = "#2b3440", stationFill = "#ffffff",
     halo = "#fffefb", place = "#3d514d", street = "#50595b", waterName = "#3e8198", gap = "#758397", gps = "#36465c",
     outline = "#142f52",
 )
@@ -33,7 +33,7 @@ private val LIGHT = MapColors(
 private val DARK = MapColors(
     land = "#17212e", water = "#0d3346", park = "#1d3a31", wood = "#1b4236", sand = "#35332b", built = "#1b2634",
     civic = "#252c3a", building = "#243040", buildingEdge = "#314053", road = "#3a4a5e", roadEdge = "#111a25",
-    motorway = "#665a3f", boundary = "#5c6b7e", rail = "#a9a6f5", station = "#e4ebf3", stationFill = "#17212e",
+    motorway = "#665a3f", boundary = "#5c6b7e", rail = "#b0bde9", tunnel = "#c7adff", station = "#e4ebf3", stationFill = "#17212e",
     halo = "#17212e", place = "#dbe5ee", street = "#b7c3d0", waterName = "#86bfd6", gap = "#93a1b5", gps = "#b8c6d8",
     outline = "#ffffff",
 )
@@ -109,10 +109,12 @@ private fun JsonObject.recolored(c: MapColors): JsonObject? {
 private fun trackLayers(id: String, source: String, kind: String, service: String, c: MapColors): List<JsonObject> {
     val main = """["==",["get","$kind"],"rail"]"""
     val transit = if (kind == "class") """["==",["get","$kind"],"transit"]""" else """["!",$main]"""
+    val tunnel = if (kind == "class") """["==",["get","brunnel"],"tunnel"]""" else """["==",["get","tunnel"],true]"""
+    val color = """["case",$tunnel,"${c.tunnel}","${c.rail}"]"""
     fun layer(name: String, filter: String, rest: String, width: String, opacity: String) = json(
         """{"id":"$id-$name","type":"line",$source,$rest"filter":["all",$filter],
         "layout":{"line-join":"round","line-cap":"round"},
-        "paint":{"line-color":"${c.rail}","line-width":["interpolate",["linear"],["zoom"],$width],"line-opacity":$opacity}}""",
+        "paint":{"line-color":$color,"line-width":["interpolate",["linear"],["zoom"],$width],"line-opacity":$opacity}}""",
     )
     return listOf(
         layer(
@@ -121,8 +123,8 @@ private fun trackLayers(id: String, source: String, kind: String, service: Strin
         ),
         layer("rail", """$main,["!",$service]""", "", "7,0.8,12,1.6,14,2,17,2.8,20,4", "1"),
         layer(
-            "transit", """$transit,["!",$service]""", """"minzoom":13.5,""", "14,1.2,17,2.2,20,3.5",
-            """["interpolate",["linear"],["zoom"],13.5,0,15,0.85]""",
+            "transit", """$transit,["!",$service]""", """"minzoom":12,""", "12,0.7,14,1.1,17,1.9,20,3.5",
+            """["interpolate",["linear"],["zoom"],12,0.24,14,0.56,15.5,0.9]""",
         ),
     )
 }
@@ -139,7 +141,7 @@ private fun corridorLayers(id: String, source: String, c: MapColors) = listOf(
         "line-offset":["interpolate",["linear"],["zoom"],${
             CORRIDOR_WIDTHS.joinToString(",") { (z, w) -> """$z,["*",["get","slot"],$w]""" }
         }],
-        "line-opacity":["interpolate",["linear"],["zoom"],13,0.9,15,0.55,17,0.4]}}""",
+        "line-opacity":["interpolate",["linear"],["zoom"],13,0.95,15,0.60,17,0.33]}}""",
     ),
     json(
         """{"id":"$id-station","type":"circle","source":"$source","minzoom":10.5,"filter":["has","routes"],
@@ -204,13 +206,15 @@ internal fun mapStyle(liberty: String, dark: Boolean, railways: List<RailRegion>
         geoJson("${region.id}-tracks", "\"${region.tracks}\"")
         if (region.corridors != null) {
             geoJson("${region.id}-corridors", "\"${region.corridors}\"")
-            // A source with names draws nothing until their fonts load, which needs the network, so names have their own.
-            geoJson("${region.id}-names", "\"${region.corridors}\"")
             lines += corridorLayers(region.id, "${region.id}-corridors", c)
+            // Each station's label comes from Android, including the route badges.
+            // As with the linework, the map can draw it without a connection.
             stations += json(
-                """{"id":"${region.id}-name","type":"symbol","source":"${region.id}-names","minzoom":13,"filter":["has","routes"],
-                "layout":{$NAME_LAYOUT,"text-field":["format",["get","name"],{},"\n",{},["get","routes"],{"font-scale":0.9}]},
-                "paint":{"text-color":"${c.station}","text-halo-width":1.8,"text-halo-color":"${c.halo}"}}""",
+                """{"id":"${region.id}-name","type":"symbol","source":"${region.id}-corridors","minzoom":11.5,
+                "filter":["has","routes"],"layout":{
+                "icon-image":["concat","station:",["get","name"],"\u001f",["get","routes"],"\u001f",["coalesce",["get","colors"],""]],
+                "icon-anchor":"bottom","icon-offset":[0,-9],"icon-padding":5,
+                "icon-size":["interpolate",["linear"],["zoom"],11.5,0.82,14,1,18,1.15]}}""",
             )
         }
     }

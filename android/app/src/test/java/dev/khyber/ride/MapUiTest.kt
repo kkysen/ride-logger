@@ -66,14 +66,51 @@ class MapUiTest {
         ui.onNodeWithContentDescription("Legend").performClick()
         ui.onNodeWithText("Acceleration").performClick()
         ui.onNodeWithText("Show GPS fixes").performClick()
+        ui.onNodeWithText("Actual train tracks").performClick()
         ui.onNodeWithContentDescription("Close").performClick()
         ui.runOnIdle {
             assertTrue(maps.map!!.frame!!.byAccel)
+            assertFalse(maps.map!!.frame!!.rails.tracks)
             assertEquals(points, maps.map!!.frame!!.gps)
         }
         ui.onNodeWithText("Acceleration").assertIsDisplayed()
         ui.onNodeWithContentDescription("Details").performClick()
-        ui.onNodeWithText("Latest fix").assertIsDisplayed()
+        ui.onNodeWithText("End of ride").assertIsDisplayed()
+    }
+
+    @Test
+    fun browsingBeforeTheFirstFixDoesNotInventAPositionOrStealTheCamera() {
+        val fixes = mutableStateOf(PagedList.empty<LiveTrack.Point>())
+        val clock = liveClock()
+        ui.setContent {
+            CompositionLocalProvider(LocalRouteMapFactory provides maps) {
+                RideTheme { TrackMapPanel(fixes.value, live = true, clock) }
+            }
+        }
+        ui.onNodeWithText("Browse the map while we wait for your first location.").assertIsDisplayed()
+        ui.runOnIdle {
+            val map = maps.map!!
+            assertNull(map.frame!!.last)
+            map.onDrag()
+            fixes.value = points
+        }
+        ui.runOnIdle {
+            assertFalse(maps.map!!.frame!!.follow)
+            assertEquals(points.last(), maps.map!!.frame!!.last)
+        }
+        ui.onNodeWithContentDescription("Resume following").performClick()
+        ui.runOnIdle { assertTrue(maps.map!!.frame!!.follow) }
+    }
+
+    @Test
+    fun stationLabelsDrawWithLocalFontsAndHandleMissingRouteColors() {
+        val label = StationLabel.fromIcon("station:7 Av\u001fE B D\u001f#0062CF #FF6319 #FF6319")!!
+        assertEquals(3, label.badges.size)
+        val plain = label.copy(colors = "")
+        assertTrue(plain.badges.isEmpty())
+        for (dark in listOf(false, true)) {
+            assertTrue(label.bitmap(dark).height > plain.bitmap(dark).height)
+        }
     }
 
     @Test
@@ -116,7 +153,7 @@ class MapUiTest {
         Health.reset()
         val clock = liveClock()
         ui.setContent {
-            CompositionLocalProvider(LocalRouteMapFactory provides RouteMapFactory { _, _, _, _, _, _ -> throw UnsatisfiedLinkError("no map") }) {
+            CompositionLocalProvider(LocalRouteMapFactory provides RouteMapFactory { _, _, _, _, _ -> throw UnsatisfiedLinkError("no map") }) {
                 RideTheme { TrackMapPanel(points, live = true, clock) }
             }
         }
@@ -142,16 +179,17 @@ class MapUiTest {
 
         override fun create(
             context: Context, lifecycle: Lifecycle, dark: Boolean, camera: MapCamera,
-            onDrag: () -> Unit, onSelect: (MapSelection?) -> Unit,
-        ) = FakeMap(View(context), camera, onDrag, onSelect).also { map = it }
+            callbacks: MapCallbacks,
+        ) = FakeMap(View(context), camera, callbacks).also { map = it }
     }
 
     private class FakeMap(
         override val view: View,
         val initial: MapCamera,
-        val onDrag: () -> Unit,
-        val onSelect: (MapSelection?) -> Unit,
+        val callbacks: MapCallbacks,
     ) : RouteMap {
+        val onDrag get() = callbacks.onDrag
+        val onSelect get() = callbacks.onSelect
         var frame: RouteFrame? = null
         var moved: MapCamera? = null
         var panned: LiveTrack.Point? = null

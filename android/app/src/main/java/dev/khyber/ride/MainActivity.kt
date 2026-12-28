@@ -15,9 +15,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -106,7 +106,10 @@ class MainActivity : ComponentActivity() {
         var rideId by rememberSaveable { mutableStateOf("") }
         var plot by rememberSaveable { mutableStateOf(Plot.Graph) }
         val pages = rememberSaveableStateHolder()
+        val liveMap = rememberRideMapState(state.recording, state.sessionId)
         fun openRide(id: String) {
+            // The replay's tab, selected time, and map camera belong to that ride alone.
+            if (rideId != id) pages.removeState(Page.Ride)
             parent = page
             rideId = id
             page = Page.Ride
@@ -123,48 +126,61 @@ class MainActivity : ComponentActivity() {
         }
         BackHandler(enabled = page != Page.Home, onBack = ::back)
         // Preserve the note draft and history scroll position when visiting another page.
-        pages.SaveableStateProvider(page) {
-            when (page) {
-                Page.Home -> if (state.recording) {
-                    RecordingScreen(
-                        state, plot, { plot = it },
-                        onExpand = { page = Page.Viewer },
-                        onAudio = ::switchAudio,
-                        onStop = { RecorderService.stop(this) },
-                        onRides = { page = Page.Rides },
-                        onSettings = { page = Page.Settings },
-                        onTaps = ::openTaps,
+        CompositionLocalProvider(LocalLiveMapState provides liveMap) {
+            pages.SaveableStateProvider(page) {
+                when (page) {
+                    Page.Home -> if (state.recording) {
+                        RecordingScreen(
+                            state, plot, { plot = it },
+                            onExpand = { page = Page.Viewer },
+                            onAudio = ::switchAudio,
+                            onStop = { RecorderService.stop(this) },
+                            onRides = { page = Page.Rides },
+                            onSettings = { page = Page.Settings },
+                            onTaps = ::openTaps,
+                        )
+                    } else {
+                        StartScreen(
+                            setup, state.error, audio, ::switchAudio,
+                            onStart = {
+                                pages.removeState(Page.Viewer)
+                                pages.removeState(Page.Taps)
+                                RecorderService.start(this)
+                            },
+                            onSettings = { page = Page.Settings },
+                            onRides = { page = Page.Rides },
+                            onShowRide = ::openRide,
+                            onPlot = { plot = it; page = Page.Viewer },
+                            onTaps = ::openTaps,
+                        )
+                    }
+                    Page.Viewer -> {
+                        var showTaps by rememberSaveable { mutableStateOf(true) }
+                        RideViewer(plot, { plot = it }, ::back, showTaps, { showTaps = !showTaps }) {
+                            LivePlot(plot, compact = false, showTaps)
+                        }
+                    }
+                    Page.Settings -> SettingsScreen(
+                        setup, state.recording, if (state.recording) state.audio else audio, ::switchAudio,
+                        onBackgroundLocation = { backgroundLocation.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION) },
+                        onBack = ::back,
                     )
-                } else {
-                    StartScreen(
-                        setup, state.error, audio, ::switchAudio,
-                        onStart = { RecorderService.start(this) },
-                        onSettings = { page = Page.Settings },
-                        onRides = { page = Page.Rides },
+                    Page.Rides -> PastRidesScreen(
+                        onBack = ::back,
+                        onShowTaps = { id ->
+                            // The ride being written gets its taps from the live list.
+                            parent = Page.Rides
+                            if (rideId != id) pages.removeState(Page.Ride)
+                            pages.removeState(Page.RideTaps)
+                            rideId = id
+                            page = if (id == RecorderService.state.value.sessionId) Page.Taps else Page.RideTaps
+                        },
                         onShowRide = ::openRide,
-                        onPlot = { plot = it; page = Page.Viewer },
-                        onTaps = ::openTaps,
                     )
+                    Page.Taps -> TapsScreen(::back)
+                    Page.Ride -> PastRideScreen(rideId, ::back)
+                    Page.RideTaps -> RideTapsScreen(rideId, ::back)
                 }
-                Page.Viewer -> RideViewer(plot, { plot = it }, ::back) { LivePlot(plot, compact = false) }
-                Page.Settings -> SettingsScreen(
-                    setup, state.recording, if (state.recording) state.audio else audio, ::switchAudio,
-                    onBackgroundLocation = { backgroundLocation.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION) },
-                    onBack = ::back,
-                )
-                Page.Rides -> PastRidesScreen(
-                    onBack = ::back,
-                    onShowTaps = { id ->
-                        // The ride being written gets its taps from the live list.
-                        parent = Page.Rides
-                        rideId = id
-                        page = if (id == RecorderService.state.value.sessionId) Page.Taps else Page.RideTaps
-                    },
-                    onShowRide = ::openRide,
-                )
-                Page.Taps -> TapsScreen(::back)
-                Page.Ride -> PastRideScreen(rideId, ::back)
-                Page.RideTaps -> RideTapsScreen(rideId, ::back)
             }
         }
     }

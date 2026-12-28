@@ -8,6 +8,9 @@ import java.io.InterruptedIOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import uniffi.ride_ffi.RailRequest
 import uniffi.ride_ffi.keepRailAnswer
 import uniffi.ride_ffi.railMapFiles
@@ -15,6 +18,9 @@ import uniffi.ride_ffi.railRequests
 
 /** Where the squares of the map downloaded for past rides are kept. */
 private fun railDir(context: Context) = File(context.filesDir, "rail")
+
+private val revisions = MutableStateFlow(0L)
+internal val railMapRevision = revisions.asStateFlow()
 
 /** The railways of every square kept, for the map: with no network too, as they come from files. */
 internal fun keptRailways(context: Context): List<RailRegion> =
@@ -68,7 +74,20 @@ class RailFetcher(context: Context, private val sessionDir: File) {
 
     /** False if the server can't be reached or is too busy: normal, so not a problem with recording. */
     private fun download(request: RailRequest): Boolean {
-        val answer = File(answers, "${request.name}.json")
+        // A previous recording's request may still be finishing for the same square.
+        val answer = File.createTempFile("rail-", ".json", answers)
+        try {
+            if (!fetch(request, answer) || !running) return false
+            keepRailAnswer(sessionDir.path, kept.path, request, answer.path)
+            railMapFiles(kept.path)
+            revisions.update { it + 1 }
+            return true
+        } finally {
+            answer.delete()
+        }
+    }
+
+    private fun fetch(request: RailRequest, answer: File): Boolean {
         val connection = URL(request.url).openConnection() as HttpURLConnection
         connection.connectTimeout = CONNECT_TIMEOUT_MS
         connection.readTimeout = READ_TIMEOUT_MS
@@ -84,18 +103,10 @@ class RailFetcher(context: Context, private val sessionDir: File) {
             }
             connection.inputStream.use { input -> answer.outputStream().use { input.copyTo(it) } }
         } catch (e: IOException) {
-            answer.delete()
             if (e !is InterruptedIOException || running) Log.i("RideLogger", "rail download: $e")
             return false
         } finally {
             connection.disconnect()
-        }
-        try {
-            keepRailAnswer(sessionDir.path, kept.path, request, answer.path)
-            // Written now, off the main thread, for the next time the map opens.
-            railMapFiles(kept.path)
-        } finally {
-            answer.delete()
         }
         return true
     }
