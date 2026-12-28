@@ -167,6 +167,9 @@ impl Steps {
     }
 }
 
+/// A gap in the audio longer than this (s) is audio turned off, not a few frames lost.
+const AUDIO_OFF_S: f64 = 1.0;
+
 pub struct DoorDetector {
     rate_hz: f64,
     /// The latest (frame, elapsed realtime ns) the recorder gave, to place frames on the clock.
@@ -274,8 +277,19 @@ impl DoorDetector {
         if let Some(&ts) = timestamps.last() {
             self.clock = Some(ts);
         }
-        // A gap (frames lost) restarts the analysis windows after it.
-        if first_frame != self.first_frame + self.samples.len() as i64 {
+        // A gap (frames lost, or audio turned off for a while) restarts the analysis windows after it.
+        let expected = self.first_frame + self.samples.len() as i64;
+        if first_frame != expected {
+            // After a long one, what was heard before it isn't beside what comes after, so it can't make a step or a tone with it.
+            if (first_frame - expected) as f64 > AUDIO_OFF_S * self.rate_hz {
+                self.levels.clear();
+                self.ups = Steps::default();
+                self.downs = Steps::default();
+                self.open_steps.clear();
+                self.tone = None;
+                self.tone_votes = [0; 2];
+                self.chimes.clear();
+            }
             self.samples.clear();
             self.first_frame = first_frame;
             self.next_level_frame = first_frame;
@@ -497,6 +511,18 @@ mod tests {
             assert!((s(found[0].open_ns) - 10.0).abs() < 0.5, "{found:?}");
             assert!((s(found[0].close_ns) - 40.0).abs() < 0.5, "{found:?}");
         }
+    }
+
+    #[test]
+    fn audio_off_is_not_a_door_opening_or_closing() {
+        // Quiet until audio is turned off, then on again amid the doors-open noise, chime, and closing.
+        let rate = 16_000;
+        let pcm = ride(rate);
+        let (off, on) = (9 * rate as usize, 20 * rate as usize);
+        let mut d = DoorDetector::new(rate);
+        let mut found = d.on_audio(0, &pcm[..off], &[(0, 0)]);
+        found.extend(d.on_audio(on as i64, &pcm[on..], &[(0, 0)]));
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
