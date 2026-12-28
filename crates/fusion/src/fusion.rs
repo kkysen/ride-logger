@@ -5085,7 +5085,26 @@ fn bound_gaps(
             .iter()
             .for_each(|s| distance.add(s));
         if distance.meters > allowed {
-            let k = allowed / distance.meters;
+            // The two fixes each contribute half of their adjacent trapezoid's base times their speed.
+            // Their speeds stay fixed, so only the remaining distance can be scaled.
+            let contribution = |anchor: &SmoothedSpeed, neighbor: &SmoothedSpeed| {
+                let dt = anchor
+                    .elapsed_realtime_ns
+                    .abs_diff(neighbor.elapsed_realtime_ns);
+                anchor.speed_mps.max(0.0) * dt as f64 * 0.5e-9
+            };
+            let mut fixed = 0.0;
+            if from > 0 {
+                fixed += contribution(&out[from - 1], &out[from]);
+            }
+            if to < out.len() {
+                fixed += contribution(&out[to], &out[to - 1]);
+            }
+            let k = if fixed >= allowed {
+                0.0
+            } else {
+                (allowed - fixed) / (distance.meters - fixed)
+            };
             for s in &mut out[from..to] {
                 s.speed_mps *= k;
                 s.accel_mps2 *= k;
@@ -5647,6 +5666,24 @@ mod tests {
         assert_eq!(speeds(&fusion), [27.0; 3]);
         fusion.set_max_speed(Some(15.0));
         assert_eq!(speeds(&fusion), [15.0; 3]);
+    }
+
+    #[test]
+    fn gap_distance_includes_the_unscaled_fix_speeds() {
+        let fixes = VecDeque::from([0, 10].map(|second| Fix {
+            elapsed_realtime_ns: second * 1_000_000_000,
+            accuracy: Some(5.0),
+            ..Fix::default()
+        }));
+        let mut out: Vec<_> = (0..=10).map(|t| smoothed_at(t, 8.0)).collect();
+        for _ in 0..2 {
+            bound_gaps(&mut out, &fixes, &VecDeque::new(), &[(0, true)]);
+            assert_eq!(out[0].speed_mps, 8.0);
+            assert_eq!(out[10].speed_mps, 8.0);
+            let mut distance = Distance::default();
+            out.iter().for_each(|s| distance.add(s));
+            assert!((distance.meters - 10.0).abs() < 1e-9, "{distance:?}");
+        }
     }
 
     #[test]
