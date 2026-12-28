@@ -57,6 +57,7 @@ android {
 
     // `android.util.Log` and friends return defaults in JVM unit tests instead of throwing.
     testOptions.unitTests.isReturnDefaultValues = true
+    testOptions.unitTests.isIncludeAndroidResources = true
 
     buildFeatures {
         compose = true
@@ -176,6 +177,8 @@ androidComponents {
 
 tasks.withType<Test>().configureEach {
     dependsOn(uniffiBindings)
+    // Extract Robolectric's Android runtime on disk, even where the system temp directory is in RAM.
+    systemProperty("java.io.tmpdir", temporaryDir)
     // Where JNA finds the host build of the library.
     systemProperty("jna.library.path", File(cargoTarget, "release").path)
     // `FixtureTest` writes sessions here for the Rust and Python cross-checks,
@@ -210,6 +213,9 @@ dependencies {
     implementation(libs.osmdroid)
 
     testImplementation(libs.junit)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.compose.test.junit)
+    debugImplementation(libs.compose.test.manifest)
     // The JVM build of JNA, for loading the host build of the Rust library in unit tests.
     testImplementation(libs.jna)
 }

@@ -1,20 +1,24 @@
 package dev.khyber.ride
 
-import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.DashPathEffect
+import android.graphics.Paint
+import android.graphics.Point
 import android.util.Log
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.widget.TextView
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -23,33 +27,31 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.io.File
-import java.text.DateFormat
-import java.util.Date
 import kotlin.math.hypot
 import org.osmdroid.config.Configuration
-import org.osmdroid.events.MapEventsReceiver
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
 import org.osmdroid.util.BoundingBox
 import org.osmdroid.util.GeoPoint
+import org.osmdroid.views.CustomZoomButtonsController
 import org.osmdroid.views.MapView
+import org.osmdroid.views.Projection
 import org.osmdroid.views.overlay.FolderOverlay
-import org.osmdroid.views.overlay.MapEventsOverlay
-import org.osmdroid.views.overlay.Marker
+import org.osmdroid.views.overlay.Overlay
 import org.osmdroid.views.overlay.Polyline
 import uniffi.ride_ffi.RideClock
 import uniffi.ride_ffi.SpeedScale
-import uniffi.ride_ffi.accelBoundsMps2
 import uniffi.ride_ffi.accelEdgeColorArgb
 import uniffi.ride_ffi.speedEdgeColorArgb
-import uniffi.ride_ffi.speedScaleBandsKmh
 import uniffi.ride_ffi.speedScaleForTopSpeed
-import uniffi.ride_ffi.speedScaleName
 
 /**
  * The live map: the current recording's GPS path colored by speed or acceleration, following the newest fix,
@@ -57,7 +59,7 @@ import uniffi.ride_ffi.speedScaleName
  * Dragging the map stops following; "Follow" resumes it. Tapping the path shows the speed and acceleration there.
  */
 @Composable
-fun LiveMapScreen(onBack: () -> Unit) {
+fun LiveMapPanel(compact: Boolean) {
     val points by LiveTrack.points.collectAsStateWithLifecycle()
     val underground by LiveTrack.underground.collectAsStateWithLifecycle()
     val marks by RecorderService.marks.collectAsStateWithLifecycle()
@@ -69,15 +71,21 @@ fun LiveMapScreen(onBack: () -> Unit) {
     // Each tap's place, kept once found, so a new fix costs only the taps not placed yet and the path since them.
     // Underground, a tap is placed along the track once its leg is drawn there.
     val found = remember { HashMap<Long, Pair<TapMark, LiveTrack.Point>>() }
+    val attempted = remember { HashSet<Long>() }
     val placed = remember(taps, points, underground) {
         try {
-            val newestNs = listOfNotNull(points.lastOrNull(), underground.lastOrNull()?.lastOrNull()).maxOfOrNull { it.elapsedRealtimeNs }
-            val pending = taps.filter { found[it.ns]?.first != it && newestNs != null && newestNs - it.ns < GIVE_UP_PLACING_NS }
+            val newestNs = latestPoint(points, underground)?.elapsedRealtimeNs
+            // Opening the map on a long ride must still place the taps from its beginning.
+            val pending = taps.filter {
+                found[it.ns]?.first != it && newestNs != null &&
+                    (it.ns !in attempted || newestNs - it.ns < GIVE_UP_PLACING_NS)
+            }
             if (pending.isNotEmpty()) {
                 val fromNs = pending.minOf { it.ns } - GIVE_UP_PLACING_NS
                 val recent = points.subList(points.firstIndexAtOrAfter(fromNs) { it.elapsedRealtimeNs }, points.size) +
                     underground.filter { (it.lastOrNull()?.elapsedRealtimeNs ?: Long.MIN_VALUE) >= fromNs }.flatten()
                 placeTaps(pending, recent.sortedBy { it.elapsedRealtimeNs }).forEach { found[it.first.ns] = it }
+                pending.mapTo(attempted) { it.ns }
             }
             taps.mapNotNull { found[it.ns]?.takeIf { f -> f.first == it } }
         } catch (e: Throwable) {
@@ -85,195 +93,262 @@ fun LiveMapScreen(onBack: () -> Unit) {
             emptyList()
         }
     }
-    TrackMapScreen(points, live = true, rememberLiveClock(), onBack, underground = underground, taps = placed)
+    TrackMapPanel(points, live = true, rememberLiveClock(), compact, underground = underground, taps = placed)
 }
 
-/**
- * A GPS path colored by speed or acceleration: the current recording's ([live], following the newest fix),
- * or a past ride's, shown whole.
- * A past ride's [points] are its fused path (joined to the subway track underground), and [gpsFixes] the GPS fixes
- * themselves, drawn as a thin dark line over it. The live map's [underground] legs are drawn under its GPS path.
- * Taps show their times in [clock]'s zone: the past ride's own, or the phone's now.
- */
+/** Keep the same controls, color scales, and tap inspection across live and replay views. */
 @Composable
-fun TrackMapScreen(
+fun TrackMapPanel(
     points: PagedList<LiveTrack.Point>,
     live: Boolean,
     clock: RideClock,
-    onBack: () -> Unit,
-    extraButtons: (@Composable () -> Unit)? = null,
+    compact: Boolean = false,
     gpsFixes: List<LiveTrack.Point> = emptyList(),
     underground: List<List<LiveTrack.Point>> = emptyList(),
     taps: List<Pair<TapMark, LiveTrack.Point>> = emptyList(),
 ) {
-    var follow by remember { mutableStateOf(live) }
-    var selected by remember { mutableStateOf<LiveTrack.Point?>(null) }
-    // Null is automatic, from the top speed so far.
-    var chosenScale by rememberSaveable { mutableStateOf<SpeedScale?>(null) }
-    var colorByAccel by rememberSaveable { mutableStateOf(false) }
-    // Scales and colors come from Rust (`crates/fusion/src/speed_colors.rs`), the same as `ride map`.
-    val topSpeed = remember { PagedList.Max<LiveTrack.Point> { it.speedMps } }
-    val scale = try {
-        ScaleInfo(chosenScale ?: speedScaleForTopSpeed(topSpeed.of(points)))
-    } catch (e: Throwable) {
-        Log.e("RideLogger", "speed scales failed", e)
-        Column(Modifier.safeDrawingPadding().padding(16.dp)) {
-            HapticButton(onClick = onBack) { Text("Back") }
-            Text("Map colors failed to load (recording still works):\n${Log.getStackTraceString(e)}")
+    val last = latestPoint(points, underground)
+    if (last == null) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                RideGlyph(RideIcon.Map, tint = MaterialTheme.colorScheme.primary)
+                Text(if (live) "No route yet" else "No route for this ride", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    if (live) "GPS may not reach underground." else "No GPS fixes on this ride.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
         return
     }
-
-    Column(Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            HapticButton(onClick = onBack) { Text("Back") }
-            if (live) HapticButton(onClick = { follow = true }, enabled = !follow) { Text("Follow") }
-            HapticButton(onClick = { colorByAccel = !colorByAccel }) { Text(if (colorByAccel) "Color: accel" else "Color: speed") }
-            // Cycles automatic, then each scale.
-            if (!colorByAccel) {
-                HapticButton(onClick = {
-                    val choices = listOf(null) + SpeedScale.entries
-                    chosenScale = choices[(choices.indexOf(chosenScale) + 1) % choices.size]
-                }) { Text("Scale: " + if (chosenScale == null) "auto" else scale.name) }
-            }
-        }
-        // A past ride's own buttons, on their own row so they never push the others off the screen.
-        extraButtons?.let { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { it() } }
-        Text(describe(selected ?: listOfNotNull(points.lastOrNull(), underground.lastOrNull()?.lastOrNull()).maxByOrNull { it.elapsedRealtimeNs }, latest = selected == null, live), style = MaterialTheme.typography.bodyMedium)
-        Text(
-            (
-                if (colorByAccel) {
-                    "Color: acceleration, orange braking through gray to purple speeding up, " +
-                        "in bands at ${scale.accelBoundsMps2.joinToString(", ") { "%+.2f".format(Units.accel(it)) }} ${Units.accelUnit}; "
-                } else {
-                    "Color: speed, light to dark in bands at " +
-                        scale.bandsKmh.joinToString(", ") { "%.0f".format(Units.speedFromKmh(it.toDouble())) } +
-                        "+ ${Units.speedUnit} (${scale.name} scale); "
-                }
-            ) + "dark gray: no live speed; dashed: no GPS (tunnel)" +
-                if (gpsFixes.isNotEmpty()) "; thin dark line: GPS fixes" else "",
-            style = MaterialTheme.typography.bodySmall,
-        )
-        // The map view draws past its own bounds (over the text above, and flickering below while tiles load).
-        Box(Modifier.fillMaxWidth().weight(1f).clipToBounds()) {
-            val track = remember { TrackOverlays() }
-            val undergroundTrack = remember { TrackOverlays() }
-            val tapOverlays = remember { TapOverlays() }
-            AndroidView(
-                modifier = Modifier.fillMaxSize(),
-                factory = { context ->
-                    // A map failure shows as text here; it can't affect recording.
-                    try {
-                        newMapView(context, track, undergroundTrack, tapOverlays.folder, onDrag = { follow = false }, onTap = { selected = it })
-                            .apply {
-                                clipToOutline = true
-                                // A past ride doesn't move: show all of it.
-                                if (!live && points.isNotEmpty()) {
-                                    val box = BoundingBox.fromGeoPoints(points.map { GeoPoint(it.lat, it.lon) })
-                                    addOnFirstLayoutListener { _, _, _, _, _ -> zoomToBoundingBox(box, false, 48) }
-                                }
-                            }
-                    } catch (e: Throwable) {
-                        Log.e("RideLogger", "map failed", e)
-                        TextView(context).apply { text = "Map failed to load:\n${Log.getStackTraceString(e)}" }
-                    }
-                },
-                update = { view ->
-                    if (view !is MapView) return@AndroidView
-                    try {
-                        track.sync(points, scale.scale, colorByAccel)
-                        undergroundTrack.syncLegs(underground, scale.scale, colorByAccel)
-                        track.syncGps(gpsFixes)
-                        tapOverlays.sync(view, taps, clock)
-                        // The newest of the GPS path and the path along the track underground.
-                        val last = listOfNotNull(points.lastOrNull(), underground.lastOrNull()?.lastOrNull()).maxByOrNull { it.elapsedRealtimeNs }
-                        // Pans only once the newest fix nears the edge, so the map isn't always moving and
-                        // cancelling tiles that are still loading.
-                        if (follow && last != null && !nearCenter(view, last)) view.controller.animateTo(GeoPoint(last.lat, last.lon))
-                        view.invalidate()
-                    } catch (e: Throwable) {
-                        Log.e("RideLogger", "map update failed", e)
-                    }
-                },
-                onRelease = { (it as? MapView)?.onDetach() },
-            )
+    var follow by remember { mutableStateOf(live) }
+    var selection by remember { mutableStateOf<MapSelection?>(null) }
+    var showLayers by remember { mutableStateOf(false) }
+    var details by remember { mutableStateOf(false) }
+    var chosenScale by rememberSaveable { mutableStateOf<SpeedScale?>(null) }
+    var colorByAccel by rememberSaveable { mutableStateOf(false) }
+    var showGps by rememberSaveable { mutableStateOf(false) }
+    val topSpeed = remember { PagedList.Max<LiveTrack.Point> { it.speedMps } }
+    val tunnelTop = remember(underground) {
+        underground.asSequence().flatten().mapNotNull { it.speedMps }.maxOrNull()
+    }
+    val gpsTop = topSpeed.of(points)
+    val scale = remember(chosenScale, gpsTop, tunnelTop) {
+        try {
+            chosenScale ?: speedScaleForTopSpeed(listOfNotNull(gpsTop, tunnelTop).maxOrNull())
+        } catch (e: Throwable) {
+            Log.e("RideLogger", "speed scales failed", e)
+            null
         }
     }
+    if (scale == null) {
+        Text("Map colors failed to load (recording still works)", Modifier.padding(16.dp))
+        return
+    }
+    val density = LocalDensity.current.density
+    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val scene = remember {
+        MapScene(density, onDrag = { follow = false }) {
+            selection = it
+            if (it != null) follow = false
+        }
+    }
+    val paths = listOf(points) + underground
+    val selected = selection?.let { hit ->
+        if (hit.tap != null) {
+            hit.takeIf { taps.any { it.first == hit.tap } }
+        } else {
+            // A smoothed estimate can change after selection. Read the sample from the current path.
+            paths.firstNotNullOfOrNull { path ->
+                val index = path.firstIndexAtOrAfter(hit.point.elapsedRealtimeNs) { it.elapsedRealtimeNs }
+                path.getOrNull(index)?.takeIf {
+                    it.elapsedRealtimeNs == hit.point.elapsedRealtimeNs && it.lat == hit.point.lat && it.lon == hit.point.lon
+                }
+            }?.let { MapSelection(it) }
+        }
+    }
+    val shown = selected ?: MapSelection(last)
+    BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {
+        val small = compact || maxHeight < 280.dp
+        Column(Modifier.fillMaxSize()) {
+            BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).clipToBounds()) {
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { context ->
+                        try {
+                            scene.create(context, live, paths, last)
+                        } catch (e: Throwable) {
+                            Log.e("RideLogger", "map failed", e)
+                            TextView(context).apply { text = "Map failed to load:\n${Log.getStackTraceString(e)}" }
+                        }
+                    },
+                    update = { view ->
+                        if (view is MapView) {
+                            try {
+                                scene.update(
+                                    view, dark, points, underground, if (showGps) gpsFixes else emptyList(),
+                                    taps, last, selected, scale, colorByAccel, follow,
+                                )
+                            } catch (e: Throwable) {
+                                Log.e("RideLogger", "map update failed", e)
+                            }
+                        }
+                    },
+                    onRelease = { (it as? MapView)?.onDetach() },
+                )
+                MapTools(
+                    live, follow, compact, maxHeight, colorByAccel, scale,
+                    onFollow = {
+                        selection = null
+                        follow = true
+                        scene.map?.controller?.animateTo(GeoPoint(last.lat, last.lon))
+                    },
+                    onFit = {
+                        selection = null
+                        follow = false
+                        scene.fit(paths)
+                    },
+                    onLayers = { showLayers = true },
+                    onZoomIn = { scene.map?.controller?.zoomIn() },
+                    onZoomOut = { scene.map?.controller?.zoomOut() },
+                )
+            }
+            if (!small) {
+                PointSummary(shown, clock, selected != null, onDetails = { details = true }, onClear = { selection = null })
+            }
+        }
+        if (details || (small && selected != null)) {
+            PointDetails(shown, clock, selected != null) {
+                if (small) selection = null
+                details = false
+            }
+        }
+    }
+    if (showLayers) {
+        MapLayers(
+            scale, chosenScale, colorByAccel, gpsFixes.isNotEmpty(), showGps,
+            onScale = { chosenScale = it },
+            onColor = { colorByAccel = it },
+            onGps = { showGps = !showGps },
+            onDismiss = { showLayers = false },
+        )
+    }
 }
+
+internal data class MapSelection(val point: LiveTrack.Point, val tap: TapMark? = null)
 
 /** How long after a tap (ns) the live map stops trying to place it: by then its leg would have been drawn. */
 private const val GIVE_UP_PLACING_NS = 30 * 60_000_000_000L
 
-/** Whether a point is in the middle 60% of the visible map, both ways. */
-private fun nearCenter(view: MapView, p: LiveTrack.Point): Boolean {
-    val box = view.boundingBox
-    if (box.latitudeSpan <= 0.0 || box.longitudeSpanWithDateLine <= 0.0) return false
-    val y = (box.latNorth - p.lat) / box.latitudeSpan
-    val x = (p.lon - box.lonWest) / box.longitudeSpanWithDateLine
-    return x in 0.2..0.8 && y in 0.2..0.8
-}
-
-private fun describe(p: LiveTrack.Point?, latest: Boolean, live: Boolean): String {
-    if (p == null) return if (live) "No GPS fix yet this recording." else "No GPS fixes on this ride."
-    fun f(v: Double?, digits: Int) = v?.let { "%.${digits}f".format(it) } ?: "unknown"
-    val time = DateFormat.getTimeInstance().format(Date(p.timeMs))
-    return (if (latest) "${if (live) "Now" else "Last fix"} ($time): " else "At $time: ") +
-        "${f(p.speedMps?.let(Units::speed), 1)} ${Units.speedUnit} · " +
-        "${p.accelMps2?.let { "%+.2f".format(Units.accel(it)) } ?: "unknown"} ${Units.accelUnit}" +
-        "\nsmoothed ${f(p.smoothedSpeedMps?.let(Units::speed), 1)} · live ${f(p.fusedSpeedMps?.let(Units::speed), 1)} · " +
-        "GPS ${f(p.gpsSpeedMps?.let(Units::speed), 1)} ± ${f(p.gpsSpeedAccuracyMps?.let(Units::speed), 1)} ${Units.speedUnit}" +
-        " · position ± ${p.accuracyM?.let(Units::distance) ?: "unknown"}"
-}
-
-@SuppressLint("ClickableViewAccessibility")
-private fun newMapView(
-    context: Context,
-    track: TrackOverlays,
-    underground: TrackOverlays,
-    taps: FolderOverlay,
+/** The view and overlays have the same lifetime. Only route geometry changed by smoothing is redrawn. */
+private class MapScene(
+    private val density: Float,
     onDrag: () -> Unit,
-    onTap: (LiveTrack.Point?) -> Unit,
-): MapView {
-    Configuration.getInstance().apply {
-        userAgentValue = context.packageName
-        // The app's own files, which need no storage permission and are never mixed with recordings.
-        // Not the cache directory: Android clears that when space runs low, and every tile then comes over the network
-        // again, which is slow underground or with throttled Wi-Fi.
-        osmdroidBasePath = File(context.filesDir, "osmdroid")
-        osmdroidTileCache = File(context.filesDir, "osmdroid/tiles")
-        tileFileSystemCacheMaxBytes = 1L shl 30
-        tileFileSystemCacheTrimBytes = 900L shl 20
-        // Streets rarely change: show a cached tile for a month before asking the server for a newer one.
-        expirationOverrideDuration = 30L * 24 * 60 * 60 * 1000
-    }
-    val map = MapView(context)
-    map.setTileSource(TileSourceFactory.MAPNIK)
-    map.setMultiTouchControls(true)
-    map.controller.setZoom(16.0)
-    map.setOnTouchListener { _, event ->
-        if (event.actionMasked == MotionEvent.ACTION_MOVE) onDrag()
-        false
-    }
-    map.overlays.add(
-        MapEventsOverlay(object : MapEventsReceiver {
-            override fun singleTapConfirmedHelper(p: GeoPoint): Boolean {
-                onTap(track.nearest(map, p) ?: underground.nearest(map, p))
-                return true
-            }
+    onSelect: (MapSelection?) -> Unit,
+) {
+    var map: MapView? = null
+        private set
+    private val track = TrackOverlays(density)
+    private val underground = TrackOverlays(density)
+    private val pins = RoutePins(density, onDrag, onSelect)
+    private var night: Boolean? = null
 
-            override fun longPressHelper(p: GeoPoint) = false
-        }),
-    )
-    // Underground first, so the GPS path (and its dashed gaps) draws over it.
-    map.overlays.add(underground.gaps)
-    map.overlays.add(underground.casings)
-    map.overlays.add(underground.colored)
-    map.overlays.add(track.gaps)
-    map.overlays.add(track.casings)
-    map.overlays.add(track.colored)
-    map.overlays.add(track.gps)
-    map.overlays.add(taps)
-    return map
+    fun create(context: Context, live: Boolean, paths: List<List<LiveTrack.Point>>, last: LiveTrack.Point): MapView {
+        Configuration.getInstance().apply {
+            userAgentValue = context.packageName
+            // The app's own files, which need no storage permission and are never mixed with recordings.
+            // Not the cache directory: Android clears that when space runs low, and every tile then comes over the network
+            // again, which is slow underground or with throttled Wi-Fi.
+            osmdroidBasePath = File(context.filesDir, "osmdroid")
+            osmdroidTileCache = File(context.filesDir, "osmdroid/tiles")
+            tileFileSystemCacheMaxBytes = 1L shl 30
+            tileFileSystemCacheTrimBytes = 900L shl 20
+            // Streets rarely change: show a cached tile for a month before asking the server for a newer one.
+            expirationOverrideDuration = 30L * 24 * 60 * 60 * 1000
+        }
+        return MapView(context).also { view ->
+            map = view
+            view.setDestroyMode(false)
+            view.setTileSource(TileSourceFactory.MAPNIK)
+            view.setTilesScaledToDpi(true)
+            view.setMultiTouchControls(true)
+            view.zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
+            view.controller.setZoom(16.0)
+            view.setExpectedCenter(GeoPoint(last.lat, last.lon))
+            if (!live) view.addOnFirstLayoutListener { _, _, _, _, _ -> fit(paths) }
+            view.overlays.addAll(
+                listOf(
+                    underground.gaps, track.gaps, underground.casings, underground.colored,
+                    track.casings, track.colored, track.gps, pins,
+                ),
+            )
+        }
+    }
+
+    fun fit(paths: List<List<LiveTrack.Point>>) {
+        val view = map ?: return
+        val bounds = routeBounds(paths) ?: return
+        val inset = minOf((64 * density).toInt(), minOf(view.width, view.height) / 4)
+        with(bounds) {
+            if (north == south && west == east) {
+                view.controller.setZoom(16.0)
+                view.controller.setCenter(GeoPoint(north, west))
+            } else {
+                view.zoomToBoundingBox(BoundingBox(north, east, south, west), false, inset, 18.0, null)
+            }
+        }
+    }
+
+    fun update(
+        view: MapView,
+        dark: Boolean,
+        points: PagedList<LiveTrack.Point>,
+        legs: List<List<LiveTrack.Point>>,
+        gps: List<LiveTrack.Point>,
+        taps: List<Pair<TapMark, LiveTrack.Point>>,
+        last: LiveTrack.Point,
+        selected: MapSelection?,
+        scale: SpeedScale,
+        byAccel: Boolean,
+        follow: Boolean,
+    ) {
+        if (dark != night) {
+            night = dark
+            // Desaturate only the street tiles. The route keeps the same colors as the legend and the CLI.
+            val colors = ColorMatrix().apply {
+                setSaturation(if (dark) 0.25f else 0.45f)
+                val factor = if (dark) -0.74f else 0.88f
+                val base = if (dark) 209f else 24f
+                postConcat(ColorMatrix(floatArrayOf(
+                    factor, 0f, 0f, 0f, base,
+                    0f, factor, 0f, 0f, base + 6f,
+                    0f, 0f, factor, 0f, base + 13f,
+                    0f, 0f, 0f, 1f, 0f,
+                )))
+            }
+            view.overlayManager.tilesOverlay.apply {
+                setColorFilter(ColorMatrixColorFilter(colors))
+                loadingBackgroundColor = if (dark) 0xff172334.toInt() else 0xffe6edf6.toInt()
+                loadingLineColor = Color.TRANSPARENT
+            }
+        }
+        track.sync(points, scale, byAccel)
+        underground.syncLegs(legs, scale, byAccel)
+        track.syncGps(gps)
+        pins.paths = listOf(points) + legs
+        pins.taps = taps
+        pins.last = last
+        pins.selection = selected
+        // Pan only near the edge so tile downloads can finish.
+        if (follow && view.isLayoutOccurred) {
+            val q = view.projection.toPixels(GeoPoint(last.lat, last.lon), null)
+            if (q.x !in view.width / 5..view.width * 4 / 5 || q.y !in view.height / 5..view.height * 4 / 5) {
+                view.controller.animateTo(GeoPoint(last.lat, last.lon))
+            }
+        }
+        view.invalidate()
+    }
 }
 
 /**
@@ -284,7 +359,7 @@ private fun newMapView(
 private const val LINE_POINTS = 256
 
 /** The path's overlays, extended as fixes arrive instead of rebuilt. */
-private class TrackOverlays {
+private class TrackOverlays(private val density: Float) {
     val gaps = FolderOverlay()
     val casings = FolderOverlay()
     val colored = FolderOverlay()
@@ -352,7 +427,7 @@ private class TrackOverlays {
         gps.items.clear()
         var line: Polyline? = null
         for (p in fixes) {
-            if (line == null || p.startsSegment) line = polyline(Color.DKGRAY, 3f).also { gps.add(it) }
+            if (line == null || p.startsSegment) line = polyline(0xff36465c.toInt(), 1.5f).also { gps.add(it) }
             line.addPoint(GeoPoint(p.lat, p.lon))
         }
         gpsDrawn = fixes
@@ -389,12 +464,12 @@ private class TrackOverlays {
         val geo = GeoPoint(p.lat, p.lon)
         if (prev == null || p.startsSegment) {
             if (prev != null) {
-                gaps.add(polyline(Color.GRAY, 2f).apply {
-                    outlinePaint.pathEffect = DashPathEffect(floatArrayOf(12f, 12f), 0f)
+                gaps.add(polyline(0xff758397.toInt(), 2f).apply {
+                    outlinePaint.pathEffect = DashPathEffect(floatArrayOf(5f * density, 5f * density), 0f)
                     setPoints(listOf(GeoPoint(prev.lat, prev.lon), geo))
                 })
             }
-            casing = polyline(Color.WHITE, 16f).also { it.addPoint(geo); casings.add(it) }
+            casing = polyline(Color.WHITE, 7.5f).also { it.addPoint(geo); casings.add(it) }
             line = null
             return
         }
@@ -402,7 +477,7 @@ private class TrackOverlays {
         if (covered != null && covered.actualPoints.size < LINE_POINTS) {
             covered.addPoint(geo)
         } else {
-            casing = polyline(Color.WHITE, 16f).also {
+            casing = polyline(Color.WHITE, 7.5f).also {
                 it.setPoints(listOf(GeoPoint(prev.lat, prev.lon), geo))
                 casings.add(it)
             }
@@ -416,7 +491,7 @@ private class TrackOverlays {
         if (current != null && color == lineColor && current.actualPoints.size < LINE_POINTS) {
             current.addPoint(geo)
         } else {
-            line = polyline(color, 9f).also {
+            line = polyline(color, 4.5f).also {
                 it.setPoints(listOf(GeoPoint(prev.lat, prev.lon), geo))
                 colored.add(it)
             }
@@ -430,52 +505,102 @@ private class TrackOverlays {
 
     private fun polyline(color: Int, width: Float) = Polyline().apply {
         outlinePaint.color = color
-        outlinePaint.strokeWidth = width
+        outlinePaint.strokeWidth = width * density
+        outlinePaint.isAntiAlias = true
+        outlinePaint.strokeJoin = Paint.Join.ROUND
         outlinePaint.strokeCap = android.graphics.Paint.Cap.ROUND
         isEnabled = true
         setOnClickListener { _, _, _ -> false }
     }
+}
 
-    /** The fix nearest a tap, if it's within a finger's width. */
-    fun nearest(map: MapView, tap: GeoPoint): LiveTrack.Point? {
+/** One drawing pass for all marks. Android's default map pins can hide whole blocks at this scale. */
+private class RoutePins(
+    private val density: Float,
+    private val onDrag: () -> Unit,
+    private val onSelect: (MapSelection?) -> Unit,
+) : Overlay() {
+    var paths = emptyList<List<LiveTrack.Point>>()
+    var taps = emptyList<Pair<TapMark, LiveTrack.Point>>()
+    var last: LiveTrack.Point? = null
+    var selection: MapSelection? = null
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val pixel = Point()
+    private val geo = GeoPoint(0.0, 0.0)
+    private var downX = 0f
+    private var downY = 0f
+    private var dragged = false
+
+    private fun project(projection: Projection, p: LiveTrack.Point): Point {
+        geo.setCoords(p.lat, p.lon)
+        return projection.toPixels(geo, pixel)
+    }
+
+    override fun draw(canvas: Canvas, projection: Projection) {
+        fun dot(p: LiveTrack.Point, radius: Float, color: Int) {
+            val q = project(projection, p)
+            paint.color = color
+            canvas.drawCircle(q.x.toFloat(), q.y.toFloat(), radius * density, paint)
+        }
+        paths.firstOrNull { it.isNotEmpty() }?.firstOrNull()?.let {
+            dot(it, 6f, Color.WHITE)
+            dot(it, 4f, 0xff142f52.toInt())
+        }
+        for ((_, p) in taps) {
+            dot(p, 5.5f, Color.WHITE)
+            dot(p, 3.8f, 0xffc01857.toInt())
+        }
+        last?.let {
+            dot(it, 15f, 0x332264ee)
+            dot(it, 8.5f, Color.WHITE)
+            dot(it, 6f, 0xff1462dc.toInt())
+        }
+        selection?.point?.let {
+            dot(it, 11f, Color.WHITE)
+            dot(it, 9f, 0xff102947.toInt())
+            dot(it, 5f, Color.WHITE)
+        }
+    }
+
+    override fun onTouchEvent(event: MotionEvent, map: MapView): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = event.x
+                downY = event.y
+                dragged = false
+            }
+            MotionEvent.ACTION_MOVE -> if (!dragged &&
+                hypot(event.x - downX, event.y - downY) > ViewConfiguration.get(map.context).scaledTouchSlop
+            ) {
+                dragged = true
+                onDrag()
+            }
+        }
+        return false
+    }
+
+    override fun onSingleTapConfirmed(event: MotionEvent, map: MapView): Boolean {
         val projection = map.projection
-        val t = projection.toPixels(tap, null)
-        val maxPx = 48 * map.resources.displayMetrics.density
-        return (drawn.asSequence() + drawnLegs.asSequence().flatten()).minByOrNull {
-            val q = projection.toPixels(GeoPoint(it.lat, it.lon), null)
-            hypot((q.x - t.x).toDouble(), (q.y - t.y).toDouble())
-        }?.takeIf {
-            val q = projection.toPixels(GeoPoint(it.lat, it.lon), null)
-            hypot((q.x - t.x).toDouble(), (q.y - t.y).toDouble()) <= maxPx
-        }
-    }
-}
-
-/** The rider's taps as pins, each showing its time and kind when tapped; rebuilt only when the taps change. */
-private class TapOverlays {
-    val folder = FolderOverlay()
-    private var drawn = emptyList<Pair<TapMark, LiveTrack.Point>>()
-    private var drawnClock: RideClock? = null
-
-    fun sync(map: MapView, taps: List<Pair<TapMark, LiveTrack.Point>>, clock: RideClock) {
-        if (taps == drawn && clock === drawnClock) return
-        folder.items.forEach { (it as? Marker)?.closeInfoWindow() }
-        folder.items.clear()
+        var closest = 18f * density
+        var hit: MapSelection? = null
         for ((tap, p) in taps) {
-            folder.add(Marker(map).apply {
-                position = GeoPoint(p.lat, p.lon)
-                setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
-                title = "${clock.time(tap.unixMs)} ${tap.label}"
-            })
+            val q = project(projection, p)
+            val distance = hypot(q.x - event.x, q.y - event.y)
+            if (distance <= closest) {
+                closest = distance
+                hit = MapSelection(p, tap)
+            }
         }
-        drawn = taps
-        drawnClock = clock
+        if (hit == null) {
+            val test = RouteHitTest(event.x.toDouble(), event.y.toDouble(), 24.0 * density)
+            for (path in paths) for ((i, p) in path.withIndex()) {
+                val q = project(projection, p)
+                test.visit(p, q.x.toDouble(), q.y.toDouble(), i == 0)
+            }
+            hit = test.result?.let { MapSelection(it) }
+        }
+        if (hit != null) map.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+        onSelect(hit)
+        return true
     }
-}
-
-/** A scale with what the screen shows about it, from Rust. */
-private class ScaleInfo(val scale: SpeedScale) {
-    val name = speedScaleName(scale)
-    val bandsKmh = speedScaleBandsKmh(scale)
-    val accelBoundsMps2 = accelBoundsMps2()
 }

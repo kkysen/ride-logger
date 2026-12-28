@@ -3,15 +3,10 @@ package dev.khyber.ride
 import android.content.Context
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 
@@ -69,22 +64,13 @@ object Units {
         else -> "%.1f km".format(m / 1000)
     }
 
-    /** Toggles for each, for the main screen. */
     @Composable
     fun Settings() {
         val context = LocalContext.current
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Toggle("Speed in mph", mph) { mph = it; save(context, MPH, it) }
-            Toggle("Acceleration in mph/s", mphPerS) { mphPerS = it; save(context, MPH_PER_S, it) }
-            Toggle("Distances in feet and miles", imperialDistance) { imperialDistance = it; save(context, IMPERIAL_DISTANCE, it) }
-        }
-    }
-
-    @Composable
-    private fun Toggle(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Switch(checked = checked, onCheckedChange = onChange)
-            Text(label, style = MaterialTheme.typography.bodyMedium)
+            SettingSwitch("Speed in mph", mph) { mph = it; save(context, MPH, it) }
+            SettingSwitch("Acceleration in mph/s", mphPerS) { mphPerS = it; save(context, MPH_PER_S, it) }
+            SettingSwitch("Distances in feet and miles", imperialDistance) { imperialDistance = it; save(context, IMPERIAL_DISTANCE, it) }
         }
     }
 }

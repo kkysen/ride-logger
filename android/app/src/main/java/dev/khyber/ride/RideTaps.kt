@@ -4,7 +4,7 @@ import android.os.SystemClock
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
@@ -20,9 +20,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import dev.khyber.ride.proto.ManualEvent
 import java.io.File
@@ -53,7 +51,7 @@ fun RideTapsScreen(sessionId: String, onBack: () -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableIntStateOf(0) }
     // The tap whose kinds are showing, and the one waiting for its delete to be confirmed.
-    var changing by remember { mutableStateOf<Long?>(null) }
+    var changing by remember { mutableStateOf<SessionMark?>(null) }
     var confirming by remember { mutableStateOf<Long?>(null) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(reload) {
@@ -69,6 +67,7 @@ fun RideTapsScreen(sessionId: String, onBack: () -> Unit) {
     fun edit(mark: SessionMark, kind: ManualEvent.Kind?) {
         changing = null
         confirming = null
+        error = null
         scope.launch(Dispatchers.IO) {
             try {
                 editSessionMark(dir, mark.receivedNs, kind?.number, mark.text, SystemClock.elapsedRealtimeNanos(), System.currentTimeMillis())
@@ -78,49 +77,42 @@ fun RideTapsScreen(sessionId: String, onBack: () -> Unit) {
             reload++
         }
     }
-    Column(
-        Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        HapticButton(onClick = onBack) { Text("Back") }
-        Text("Taps in $sessionId", style = MaterialTheme.typography.titleMedium)
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+        RideHeader("Taps from this past ride", onBack)
+        Text(sessionId, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        error?.let { Text(it, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error) }
         val list = marks
         when {
-            list == null -> Text("Loading…")
-            list.isEmpty() -> Text("No taps in this ride.")
+            list == null && error == null -> Text("Loading…", Modifier.padding(16.dp))
+            list?.isEmpty() == true -> Text("No taps in this ride.", Modifier.padding(16.dp))
         }
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        LazyColumn(
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             items(list.orEmpty(), key = { it.receivedNs }) { mark ->
                 val kind = ManualEvent.Kind.forNumber(mark.kind) ?: ManualEvent.Kind.UNRECOGNIZED
-                Column {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            "${clock?.time(mark.unixMs).orEmpty()}  ${kindLabel(kind)}" +
-                                (if (mark.text.isNotEmpty()) ": ${mark.text}" else "") +
-                                (if (mark.edited) " (changed)" else ""),
-                            Modifier.weight(1f),
-                            style = MaterialTheme.typography.bodyLarge,
-                            textDecoration = if (mark.deleted) TextDecoration.LineThrough else null,
-                        )
-                        when {
-                            mark.deleted -> Text("deleted", style = MaterialTheme.typography.bodySmall)
-                            confirming == mark.receivedNs -> HapticButton(onClick = { edit(mark, null) }) { Text("Confirm") }
-                            else -> {
-                                HapticOutlinedButton(onClick = {
-                                    changing = if (changing == mark.receivedNs) null else mark.receivedNs
-                                }) { Text("Change") }
-                                HapticOutlinedButton(onClick = { confirming = mark.receivedNs }) { Text("Delete") }
-                            }
-                        }
-                    }
-                    if (changing == mark.receivedNs) {
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            KINDS.filter { it != kind }.forEach { k ->
-                                HapticOutlinedButton(onClick = { edit(mark, k) }) { Text(kindLabel(k)) }
-                            }
-                        }
-                    }
+                TapRow(
+                    clock?.time(mark.unixMs).orEmpty(), kind, mark.text, mark.deleted,
+                    confirming = confirming == mark.receivedNs,
+                    onConfirming = { confirming = if (it) mark.receivedNs else null },
+                    onDelete = { edit(mark, null) },
+                    edited = mark.edited,
+                    onChange = {
+                        confirming = null
+                        changing = mark
+                    },
+                )
+            }
+        }
+    }
+    changing?.let { mark ->
+        RideSheet("Change", { changing = null }) {
+            val kind = ManualEvent.Kind.forNumber(mark.kind) ?: ManualEvent.Kind.UNRECOGNIZED
+            Text("${clock?.time(mark.unixMs).orEmpty()}  ${kindLabel(kind)}")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                KINDS.filter { it != kind }.forEach { k ->
+                    HapticOutlinedButton(onClick = { edit(mark, k) }) { Text(kindLabel(k)) }
                 }
             }
         }
