@@ -66,10 +66,11 @@ class RecorderService : Service() {
         prefs.edit().putBoolean(WANTED, true).commit()
         // The killed session's files can't be safely appended to, so a restart starts a new session that links back.
         val continues = if (restarted) prefs.getString(LAST_SESSION, null).orEmpty() else ""
-        // Started from the background (a restart) without "Allow all the time", Android doesn't allow a location service,
-        // so fall back to recording everything that doesn't need location.
-        val locationAllowed = !restarted ||
-            checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
+        // Asking Android for a location service without location access can fail before any sensor starts.
+        // A background restart also needs "Allow all the time".
+        val locationAllowed = getSystemService(LocationManager::class.java).isLocationEnabled &&
+            checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED &&
+            (!restarted || checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED)
         // The microphone also can't be started from the background, so a restarted session records no audio.
         val audioAllowed = !restarted && AudioStreamRecorder.enabled(this) &&
             checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -193,7 +194,7 @@ class RecorderService : Service() {
                     .build()
             }
         }
-        _state.value = State(recording = true, sessionId = id)
+        _state.value = State(recording = true, sessionId = id, startedNs = startElapsedNs, withoutLocation = !locationAllowed)
         return START_STICKY
     }
 
@@ -223,7 +224,8 @@ class RecorderService : Service() {
         recordStreams.forEach { r -> Health.guard("stop records ${r.name}") { r.stop() } }
         recordStreams = emptyList()
         Health.guard("wake lock") { wakeLock?.release() }
-        _state.value = State(recording = false, sessionId = null)
+        // A failed start also calls `onDestroy`. Keep its error visible until the next start.
+        _state.update { State(recording = false, sessionId = null, error = it.error) }
         RecompressWorker.enqueueThenUpload(this)
         super.onDestroy()
     }
@@ -263,7 +265,13 @@ class RecorderService : Service() {
             .build()
     }
 
-    data class State(val recording: Boolean, val sessionId: String?, val error: String? = null)
+    data class State(
+        val recording: Boolean,
+        val sessionId: String?,
+        val error: String? = null,
+        val startedNs: Long = 0L,
+        val withoutLocation: Boolean = false,
+    )
 
     private data class SensorSpec(val name: String, val type: Int, val fallback: SensorSpec? = null)
 
