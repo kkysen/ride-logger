@@ -187,7 +187,7 @@ private class MapLibreRouteMap(
             style = null
             drawn = null
             val liberty = context.assets.open("liberty.json").bufferedReader().use { it.readText() }
-            map.setStyle(Style.Builder().fromJson(mapStyle(liberty, frame.dark))) { loaded ->
+            map.setStyle(Style.Builder().fromJson(mapStyle(liberty, frame.dark, BUNDLED_RAILWAYS + keptRailways(context)))) { loaded ->
                 guard {
                     if (!released) {
                         style = loaded

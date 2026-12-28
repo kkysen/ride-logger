@@ -9,6 +9,7 @@
 mod build;
 mod format;
 mod geo;
+mod geojson;
 mod graph;
 mod join;
 mod osm;
@@ -23,6 +24,7 @@ mod tracks;
 pub use build::{Report, build};
 pub use format::{ATTRIBUTION, Kind, Line, Region, Shape, ShapeStop, Station, Track, VERSION};
 pub use geo::meters;
+pub use geojson::{lines_geojson, tracks_geojson};
 pub use join::join;
 pub use osm::{
     ElementId, Member, Node, OsmData, Relation, Tags, Way, overpass_query, read_overpass,

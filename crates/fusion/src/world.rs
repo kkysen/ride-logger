@@ -228,8 +228,55 @@ pub fn keep_answer(
 ) -> anyhow::Result<()> {
     let data = ride_rail::read_overpass(std::fs::File::open(answer)?)?;
     let file = ride_rail::build(&data, square).0.encode()?;
-    write_whole(&cache_dir.join(square.file_name()), &file)?;
+    let kept = cache_dir.join(square.file_name());
+    // An older one's files for the map aren't this one's.
+    for old in ["tracks.geojson", "lines.geojson"] {
+        let _ = std::fs::remove_file(kept.with_extension(old));
+    }
+    write_whole(&kept, &file)?;
     keep_in_session(session_dir, &square.file_name(), &file)
+}
+
+/// A kept square's files for the map (see [`ride_rail::tracks_geojson`] and [`ride_rail::lines_geojson`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MapFiles {
+    pub name: String,
+    pub tracks: PathBuf,
+    pub lines: PathBuf,
+}
+
+/// The map's files of every square in `cache_dir`, written beside it if they aren't there yet.
+/// One that can't be read is left out: it's downloaded again when next near it.
+pub fn map_files(cache_dir: &Path) -> anyhow::Result<Vec<MapFiles>> {
+    let Ok(dir) = std::fs::read_dir(cache_dir) else {
+        return Ok(Vec::new());
+    };
+    let mut squares: Vec<PathBuf> = dir
+        .filter_map(|f| Some(f.ok()?.path()))
+        .filter(|p| p.extension().is_some_and(|e| e == "bin"))
+        .collect();
+    squares.sort();
+    let mut out = Vec::new();
+    for square in squares {
+        let files = MapFiles {
+            name: square
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            tracks: square.with_extension("tracks.geojson"),
+            lines: square.with_extension("lines.geojson"),
+        };
+        if !files.tracks.exists() || !files.lines.exists() {
+            let Ok(region) = read(&square) else {
+                continue;
+            };
+            write_whole(&files.tracks, ride_rail::tracks_geojson(&region).as_bytes())?;
+            write_whole(&files.lines, ride_rail::lines_geojson(&region).as_bytes())?;
+        }
+        out.push(files);
+    }
+    Ok(out)
 }
 
 fn keep_in_session(session_dir: &Path, name: &str, file: &[u8]) -> anyhow::Result<()> {
@@ -242,7 +289,8 @@ fn write_whole(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension("bin.part");
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".part");
     std::fs::write(&tmp, bytes)?;
     std::fs::rename(&tmp, path).with_context(|| path.display().to_string())
 }

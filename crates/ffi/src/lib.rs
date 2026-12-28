@@ -842,6 +842,27 @@ pub fn rail_requests(
         .collect())
 }
 
+/// A kept square's files for the map: its tracks, and its colored lines and stations, as GeoJSON.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct RailMapFiles {
+    pub name: String,
+    pub tracks: String,
+    pub lines: String,
+}
+
+/// The map's files of every square kept in `cache_dir` (see `ride_fusion::world::map_files`).
+#[uniffi::export]
+pub fn rail_map_files(cache_dir: String) -> Result<Vec<RailMapFiles>, RideError> {
+    Ok(ride_fusion::world::map_files(cache_dir.as_ref())?
+        .into_iter()
+        .map(|f| RailMapFiles {
+            name: f.name,
+            tracks: f.tracks.display().to_string(),
+            lines: f.lines.display().to_string(),
+        })
+        .collect())
+}
+
 /// Keeps and loads the square a [`RailRequest`] was for, from the server's answer in the file `answer`.
 #[uniffi::export]
 pub fn keep_rail_answer(

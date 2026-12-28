@@ -10,7 +10,17 @@ import java.net.URL
 import java.net.URLEncoder
 import uniffi.ride_ffi.RailRequest
 import uniffi.ride_ffi.keepRailAnswer
+import uniffi.ride_ffi.railMapFiles
 import uniffi.ride_ffi.railRequests
+
+/** Where the squares of the map downloaded for past rides are kept. */
+private fun railDir(context: Context) = File(context.filesDir, "rail")
+
+/** The railways of every square kept, for the map: with no network too, as they come from files. */
+internal fun keptRailways(context: Context): List<RailRegion> =
+    Health.guard("kept railways") {
+        railMapFiles(railDir(context).path).map { RailRegion(it.name, "file://${it.tracks}", "file://${it.lines}") }
+    }.orEmpty()
 
 /**
  * Downloads the stations and tracks around the ride while recording, outside New York (which the app has built in).
@@ -19,7 +29,7 @@ import uniffi.ride_ffi.railRequests
  * Without them the ride records the same, only with no stations named, so a failure is only tried again later.
  */
 class RailFetcher(context: Context, private val sessionDir: File) {
-    private val kept = File(context.filesDir, "rail")
+    private val kept = railDir(context)
     private val answers = context.cacheDir
 
     @Volatile
@@ -82,6 +92,8 @@ class RailFetcher(context: Context, private val sessionDir: File) {
         }
         try {
             keepRailAnswer(sessionDir.path, kept.path, request, answer.path)
+            // Written now, off the main thread, for the next time the map opens.
+            railMapFiles(kept.path)
         } finally {
             answer.delete()
         }

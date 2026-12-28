@@ -58,4 +58,27 @@ fn stations_and_track_outside_new_york() {
             .exists()
     );
     assert!(world::load_session(&next).is_empty());
+
+    let map = world::map_files(&cache).unwrap();
+    let read = |p| serde_json::from_slice::<serde_json::Value>(&std::fs::read(p).unwrap()).unwrap();
+    let (tracks, lines) = (read(&map[0].tracks), read(&map[0].lines));
+    assert_eq!(map.len(), 1);
+    assert!(
+        tracks["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["properties"]["tunnel"] == true)
+    );
+    let features = lines["features"].as_array().unwrap();
+    assert!(
+        features
+            .iter()
+            .any(|f| f["properties"]["color"].is_string())
+    );
+    assert!(
+        features
+            .iter()
+            .any(|f| f["properties"]["name"] == "11th Street" && f["properties"]["routes"] == "L")
+    );
 }

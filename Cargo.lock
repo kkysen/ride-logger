@@ -1245,6 +1245,7 @@ dependencies = [
  "ride-rail",
  "ride-session",
  "rustfft",
+ "serde_json",
  "tempfile",
 ]
 
