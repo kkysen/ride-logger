@@ -2119,6 +2119,19 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
       Common places are built ahead and hosted on `ride-logger`'s GitHub releases; anywhere else, the phone gets the square from public servers.
       Nothing is published without the rider's yes. The builder, `crates/rail`, is in progress.
       Then: the fusion uses these files instead of NYC's built-in ones, and these rides are replayed on them.
+    - Built (2026-12-28), not tried on the phone: the squares and their builder (`d827703`), the stations and tracks from them (`8f627fc`),
+      trains, speed limits, and stops from the map's tracks (`5dae609`), the download while recording (`c847793`),
+      and the downloaded tracks on the map with no network (`7934acc`).
+      The phone always asks the public server for now: about 2.5 MB downloaded for Philadelphia's square, and 84 KB kept.
+      At that size, hosting files built ahead may not be worth it; the rider hasn't decided.
+      SEPTA's stations are named from OpenStreetMap, without its GTFS.
+    - Replayed with it: Amtrak lists only Newark and Trenton, both within 11 s of the taps, and none of the 10 false stops.
+      On 75 NYC rides, not listing a stop while GNSS has the train moving fast takes the stops listed from 895 to 836,
+      and the tapped stops found from 488 to 487 of 518.
+      The one lost is Gun Hill Rd (Tue Oct 27, 10:04 pm): the walk off the train was only taken for leaving
+      because of a false stop, now gone, between it and E 180 St, where the rider had already gotten off once.
+      Looking for the fast fixes 1 to 4 s after the lurch instead of around it doesn't get it back, so that was dropped.
+    - Left: Philadelphia on Amtrak (item 70); the T1's second stop, named 33rd St like its first; and one false stop on the L, by 13th St.
     - Data to look into: SEPTA's GTFS (`https://github.com/septadev/GTFS`) and Amtrak's (`https://content.amtrak.com/content/gtfs/GTFS.zip`).
       Not downloaded or checked yet. Whether SEPTA has a real-time feed for the L is unknown, and no official one for Amtrak was found.
     - A ride starting outside NYC with no position yet polls all of the MTA's feeds once (9 responses on both SEPTA rides); small, but useless.
@@ -2127,6 +2140,7 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
       Fixed since, not on the phone: now 3, 7, 11, 15, and 18 mph, 2 s apart. 0.1.29 also reads 0 for the whole leg from 34 St to 30 St.
     - Stops: 7 of the 8 tapped are found, all within 3 s. 5 St (2:02:54 pm), the last, isn't, and there are 2 false ones, at 17 and 32 mph.
       The stations are from the order of the taps and "skipped 11 St", as the app names none.
+      Now they're named, on replay (item 65): 8 stops are listed, one of them false.
     - Left: the live speed still drifts before a stop is known. At the "train stopped" taps it read 51 mph at 30 St, 42 mph at 8 St, and 13 mph at 5 St,
       and at 5 St it rose to 28 mph while the train stood there.
     - "I've been getting door opening a little late. on SEPTA L it seems basically simultaneous with train stopping" (2:00:05 pm)
