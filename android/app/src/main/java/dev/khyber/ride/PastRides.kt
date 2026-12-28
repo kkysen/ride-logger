@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -55,15 +56,23 @@ private data class RideSummary(val span: SessionSpan?, val bytes: Long?, val com
 // Reading a span decodes the barometer. Limit parallel reads while scrolling through a long history.
 private val historyIO = Dispatchers.IO.limitedParallelism(2)
 
+/**
+ * The rides as last read. A list back from a ride has to have its rows at once, and as tall as they were:
+ * read again first, it would be empty, and its scroll position lost.
+ */
+private object History {
+    var rides by mutableStateOf<List<File>?>(null)
+    val summaries = mutableStateMapOf<String, RideSummary>()
+}
+
 @Composable
-private fun rideFolders(): List<File>? {
-    var rides by remember { mutableStateOf<List<File>?>(null) }
+internal fun rideFolders(): List<File>? {
     LaunchedEffect(Unit) {
-        rides = withContext(historyIO) {
+        History.rides = withContext(historyIO) {
             RecorderService.sessionsDir().listFiles().orEmpty().filter { it.isDirectory }.sortedByDescending { it.name }
         }
     }
-    return rides
+    return History.rides
 }
 
 private suspend fun readSummary(dir: File, includeSize: Boolean): RideSummary = withContext(historyIO) {
@@ -137,23 +146,35 @@ private fun RideRow(
     }
 }
 
-/** On the start screen, only the newest three spans, without measuring any folders. */
-@Composable
-internal fun RecentRides(onShowRide: (String) -> Unit) {
-    val rides = rideFolders()?.take(3)
-    Surface(shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth()) {
-        Column {
-            when {
-                rides == null -> Text("Loading rides", Modifier.padding(16.dp))
-                rides.isEmpty() -> Text("No rides yet", Modifier.padding(16.dp))
-                else -> rides.forEachIndexed { index, dir ->
-                    if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 14.dp), color = MaterialTheme.colorScheme.outlineVariant)
-                    var summary by remember(dir) { mutableStateOf<RideSummary?>(null) }
-                    LaunchedEffect(dir) { summary = readSummary(dir, includeSize = false) }
-                    RideRow(dir.name, summary, { onShowRide(dir.name) })
-                }
+/** Every ride, newest first, in the start screen's list and [PastRidesScreen]'s. */
+internal fun LazyListScope.pastRides(
+    rides: List<File>?,
+    currentId: String?,
+    onCurrent: () -> Unit,
+    onShowTaps: (String) -> Unit,
+    onShowRide: (String) -> Unit,
+) {
+    when {
+        rides == null -> item(key = "rides loading") { Text("Loading rides", Modifier.padding(8.dp)) }
+        rides.isEmpty() -> item(key = "no rides") { Text("No rides yet", Modifier.padding(8.dp)) }
+        else -> items(rides, key = { it.name }, contentType = { "ride" }) { dir ->
+            val id = dir.name
+            val current = id == currentId
+            LaunchedEffect(dir, current) {
+                if (!current) History.summaries[id] = readSummary(dir, includeSize = true)
+            }
+            Surface(shape = MaterialTheme.shapes.medium) {
+                RideRow(id, History.summaries[id], { if (current) onCurrent() else onShowRide(id) }, current, { onShowTaps(id) })
             }
         }
+    }
+    item(key = "rides note") {
+        Text(
+            "Kept in RideLogger/sessions on the phone; copy them off with `just pull`.",
+            Modifier.padding(8.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
@@ -161,35 +182,13 @@ internal fun RecentRides(onShowRide: (String) -> Unit) {
 fun PastRidesScreen(onBack: () -> Unit, onShowTaps: (String) -> Unit, onShowRide: (String) -> Unit) {
     val recording by RecorderService.state.collectAsStateWithLifecycle()
     val rides = rideFolders()
-    val summaries = remember { mutableStateMapOf<String, RideSummary>() }
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         RideHeader("Past rides", onBack)
         LazyColumn(
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            when {
-                rides == null -> item { Text("Loading rides") }
-                rides.isEmpty() -> item { Text("No rides yet") }
-                else -> items(rides, key = { it.name }) { dir ->
-                    val id = dir.name
-                    val current = id == recording.sessionId
-                    LaunchedEffect(dir, current) {
-                        if (!current && id !in summaries) summaries[id] = readSummary(dir, includeSize = true)
-                    }
-                    Surface(shape = MaterialTheme.shapes.medium) {
-                        RideRow(id, summaries[id], { if (current) onBack() else onShowRide(id) }, current, { onShowTaps(id) })
-                    }
-                }
-            }
-            item {
-                Text(
-                    "Kept in RideLogger/sessions on the phone; copy them off with `just pull`.",
-                    Modifier.padding(8.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            pastRides(rides, recording.sessionId, onBack, onShowTaps, onShowRide)
         }
     }
 }

@@ -114,6 +114,14 @@ class MainActivity : ComponentActivity() {
             rideId = id
             page = Page.Ride
         }
+        fun openRideTaps(id: String) {
+            parent = page
+            if (rideId != id) pages.removeState(Page.Ride)
+            pages.removeState(Page.RideTaps)
+            rideId = id
+            // The ride being written gets its taps from the live list.
+            page = if (state.recording && id == state.sessionId) Page.Taps else Page.RideTaps
+        }
         fun openTaps() {
             parent = page
             page = Page.Taps
@@ -148,10 +156,10 @@ class MainActivity : ComponentActivity() {
                                 RecorderService.start(this)
                             },
                             onSettings = { page = Page.Settings },
-                            onRides = { page = Page.Rides },
                             onShowRide = ::openRide,
                             onPlot = { plot = it; page = Page.Viewer },
                             onTaps = ::openTaps,
+                            onShowTaps = ::openRideTaps,
                         )
                     }
                     Page.Viewer -> {
@@ -167,14 +175,7 @@ class MainActivity : ComponentActivity() {
                     )
                     Page.Rides -> PastRidesScreen(
                         onBack = ::back,
-                        onShowTaps = { id ->
-                            // The ride being written gets its taps from the live list.
-                            parent = Page.Rides
-                            if (rideId != id) pages.removeState(Page.Ride)
-                            pages.removeState(Page.RideTaps)
-                            rideId = id
-                            page = if (id == RecorderService.state.value.sessionId) Page.Taps else Page.RideTaps
-                        },
+                        onShowTaps = ::openRideTaps,
                         onShowRide = ::openRide,
                     )
                     Page.Taps -> TapsScreen(::back)

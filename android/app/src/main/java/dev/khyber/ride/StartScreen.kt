@@ -6,7 +6,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -56,102 +58,105 @@ internal fun StartScreen(
     onAudio: (Boolean) -> Unit,
     onStart: () -> Unit,
     onSettings: () -> Unit,
-    onRides: () -> Unit,
     onShowRide: (String) -> Unit,
     onPlot: (Plot) -> Unit,
     onTaps: () -> Unit,
+    onShowTaps: (String) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val warnings = setup.warnings(audio)
+    val rides = rideFolders()
     Box(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {
-        Column(
-            Modifier.widthIn(max = 560.dp).fillMaxWidth().verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp).padding(top = 8.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+        LazyColumn(
+            Modifier.widthIn(max = 560.dp).fillMaxWidth(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
-                Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Box(
-                    Modifier.size(46.dp).clip(MaterialTheme.shapes.medium)
-                        .background(Brush.linearGradient(listOf(Color(0xFF2A78D6), Color(0xFF0D366B)))),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Image(painterResource(R.drawable.ic_launcher_foreground), null, Modifier.fillMaxSize())
-                }
-                Text(
-                    stringResource(R.string.app_name),
-                    Modifier.weight(1f),
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Bold,
-                )
-                RideIconButton(RideIcon.Settings, "Open settings", onSettings)
-            }
-            Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large) {
-                Column(Modifier.padding(horizontal = 18.dp, vertical = 16.dp)) {
-                    Text("Not recording", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        "Start recording to see live data",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 4.dp, bottom = 18.dp),
-                    )
+            item(key = "start") {
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     Row(
-                        Modifier.fillMaxWidth().height(68.dp).clip(MaterialTheme.shapes.medium)
-                            .background(colors.primary).rideClick("Start recording", onStart),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                        Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            Modifier.size(46.dp).clip(MaterialTheme.shapes.medium)
+                                .background(Brush.linearGradient(listOf(Color(0xFF2A78D6), Color(0xFF0D366B)))),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Image(painterResource(R.drawable.ic_launcher_foreground), null, Modifier.fillMaxSize())
+                        }
+                        Text(
+                            stringResource(R.string.app_name),
+                            Modifier.weight(1f),
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        RideIconButton(RideIcon.Settings, "Open settings", onSettings)
+                    }
+                    Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large) {
+                        Column(Modifier.padding(horizontal = 18.dp, vertical = 16.dp)) {
+                            Text("Not recording", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "Start recording to see live data",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 4.dp, bottom = 18.dp),
+                            )
+                            Row(
+                                Modifier.fillMaxWidth().height(68.dp).clip(MaterialTheme.shapes.medium)
+                                    .background(colors.primary).rideClick("Start recording", onStart),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(Modifier.size(17.dp).background(colors.onPrimary, CircleShape))
+                                Text("Start", color = colors.onPrimary, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                            }
+                            SettingSwitch(if (audio) "Audio on" else "Audio off", audio, onChange = onAudio)
+                            if (audio) {
+                                Text(
+                                    if (setup.microphone) "Also records conversations nearby." else "To record audio, allow microphone access.",
+                                    color = if (setup.microphone) colors.onSurfaceVariant else colors.error,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                        }
+                    }
+                    if (error != null) Text(error, color = colors.error)
+                    if (warnings.isNotEmpty()) {
+                        Row(
+                            Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).rideClick("Review setup issues", onSettings)
+                                .padding(horizontal = 8.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            RideGlyph(RideIcon.Alert, tint = colors.error)
+                            Text(
+                                when {
+                                    !setup.locationOn -> "Location is turned off on this phone."
+                                    !setup.location -> "Location access isn't allowed yet."
+                                    warnings.size == 1 -> "1 setup issue"
+                                    else -> "${warnings.size} setup issues"
+                                },
+                                Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Text("Review", color = colors.primary, style = MaterialTheme.typography.labelLarge)
+                            RideGlyph(RideIcon.Next, Modifier.size(16.dp), colors.primary)
+                        }
+                    }
+                    LastRecording(onPlot, onTaps)
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Box(Modifier.size(17.dp).background(colors.onPrimary, CircleShape))
-                        Text("Start", color = colors.onPrimary, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                    }
-                    SettingSwitch(if (audio) "Audio on" else "Audio off", audio, onChange = onAudio)
-                    if (audio) {
-                        Text(
-                            if (setup.microphone) "Also records conversations nearby." else "To record audio, allow microphone access.",
-                            color = if (setup.microphone) colors.onSurfaceVariant else colors.error,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
+                        RideGlyph(RideIcon.History, tint = colors.primary)
+                        Text("Past rides", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
-            if (error != null) Text(error, color = colors.error)
-            if (warnings.isNotEmpty()) {
-                Row(
-                    Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).rideClick("Review setup issues", onSettings)
-                        .padding(horizontal = 8.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    RideGlyph(RideIcon.Alert, tint = colors.error)
-                    Text(
-                        when {
-                            !setup.locationOn -> "Location is turned off on this phone."
-                            !setup.location -> "Location access isn't allowed yet."
-                            warnings.size == 1 -> "1 setup issue"
-                            else -> "${warnings.size} setup issues"
-                        },
-                        Modifier.weight(1f),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Text("Review", color = colors.primary, style = MaterialTheme.typography.labelLarge)
-                    RideGlyph(RideIcon.Next, Modifier.size(16.dp), colors.primary)
-                }
-            }
-            LastRecording(onPlot, onTaps)
-            Row(
-                Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small).rideClick("Open past rides", onRides)
-                    .padding(horizontal = 4.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RideGlyph(RideIcon.History, tint = colors.primary)
-                Text("Past rides", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                RideGlyph(RideIcon.Next, tint = colors.primary)
-            }
-            RecentRides(onShowRide)
+            pastRides(rides, currentId = null, onCurrent = {}, onShowTaps, onShowRide)
         }
     }
 }
