@@ -36,6 +36,8 @@ object LiveTrack {
         /** The live fused acceleration along the direction of travel, and the smoothed one, as for speed. */
         val fusedAccelMps2: Double? = null,
         val smoothedAccelMps2: Double? = null,
+        /** A past ride's place worked out with no GPS near it, along the track if on a train. */
+        val estimated: Boolean = false,
     ) {
         /** What the map is colored by: smoothed if there is one, else live. */
         val speedMps: Double? get() = smoothedSpeedMps ?: fusedSpeedMps

@@ -301,6 +301,7 @@ internal fun PointSummary(
     shown: MapSelection,
     clock: RideClock,
     label: String,
+    whereabouts: String?,
     selected: Boolean,
     onDetails: () -> Unit,
     onClear: () -> Unit,
@@ -323,6 +324,7 @@ internal fun PointSummary(
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.titleMedium,
                 )
+                if (whereabouts != null) Text(whereabouts, style = MaterialTheme.typography.bodySmall)
             }
             RideIconButton(RideIcon.Info, "Details", onDetails)
             if (selected) RideIconButton(RideIcon.Close, "Close point details", onClear)

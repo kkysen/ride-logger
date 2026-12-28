@@ -11,6 +11,8 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -74,8 +76,11 @@ class MapUiTest {
             assertEquals(points, maps.map!!.frame!!.gps)
         }
         ui.onNodeWithText("Acceleration").assertIsDisplayed()
+        // A past ride's end is no more to see than any other point.
+        ui.onNodeWithContentDescription("Details").assertDoesNotExist()
+        ui.runOnIdle { maps.map!!.onSelect(MapSelection(points[70])) }
         ui.onNodeWithContentDescription("Details").performClick()
-        ui.onNodeWithText("End of ride").assertIsDisplayed()
+        ui.onAllNodesWithText("Selected point").assertCountEquals(1)
     }
 
     @Test

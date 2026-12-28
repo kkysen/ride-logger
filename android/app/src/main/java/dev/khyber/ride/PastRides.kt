@@ -23,6 +23,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -219,7 +220,11 @@ fun PastRideScreen(id: String, onBack: () -> Unit) {
     // The ride's own zone; the phone's now until it's read.
     var clock by remember { mutableStateOf<RideClock?>(null) }
     val shownClock = clock ?: rememberLiveClock()
+    var span by remember { mutableStateOf<SessionSpan?>(null) }
+    // The time picked on the graph, on the map, or from a stat, shown on both.
+    val selected = rememberSaveable(id) { mutableLongStateOf(NO_TIME) }
     LaunchedEffect(id) {
+        span = readSummary(File(RecorderService.sessionsDir(), id), includeSize = false).span
         clock = withContext(Dispatchers.IO) { sessionClock(File(RecorderService.sessionsDir(), id).path) }
         taps = withContext(Dispatchers.IO) {
             runCatching { sessionMarks(File(RecorderService.sessionsDir(), id).path) }
@@ -301,7 +306,7 @@ fun PastRideScreen(id: String, onBack: () -> Unit) {
                 Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text(id, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(span?.let { "${it.startDate}, ${it.times()}" } ?: id, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 val p = progress
                 Text(
                     when {
@@ -339,11 +344,16 @@ fun PastRideScreen(id: String, onBack: () -> Unit) {
         }
         return
     }
-    RideViewer(plot, { plot = it }, onBack, showTaps, { showTaps = !showTaps }) {
+    val stats = r.stats
+    RideViewer(
+        plot, { plot = it }, onBack, showTaps, { showTaps = !showTaps },
+        date = span?.let { "${it.startDate}, ${it.times()}" } ?: id,
+        footer = { if (stats != null) RideStatsPanel(stats) { selected.longValue = it } },
+    ) {
         val shownTaps = if (showTaps) taps else emptyList()
         if (plot == Plot.Graph) {
             val samples = remember(r) { r.smoothed.map { LiveSeries.Sample(it.elapsedRealtimeNs, it.speedMps, it.accelMps2) } }
-            SpeedGraphPanel(samples, r.stops, r.timeline, r.clockOffsetMs, shownClock, taps = shownTaps)
+            SpeedGraphPanel(samples, r.stops, r.timeline, r.clockOffsetMs, shownClock, taps = shownTaps, picked = selected, whereabouts = r::whereabouts)
         } else {
             val fixes = remember(r) {
                 PagedList.of(r.track.map {
@@ -370,6 +380,7 @@ fun PastRideScreen(id: String, onBack: () -> Unit) {
                         gpsSpeedAccuracyMps = null,
                         accuracyM = it.sigmaM,
                         startsSegment = false,
+                        estimated = it.estimated,
                         smoothedSpeedMps = it.speedMps,
                         smoothedAccelMps2 = it.accelMps2,
                     )
@@ -383,9 +394,10 @@ fun PastRideScreen(id: String, onBack: () -> Unit) {
             }
             val shownPlaced = if (showTaps) placed else emptyList()
             if (points.isEmpty()) {
-                TrackMapPanel(fixes, live = false, clock = shownClock, taps = shownPlaced)
+                TrackMapPanel(fixes, live = false, clock = shownClock, taps = shownPlaced, picked = selected)
             } else {
-                TrackMapPanel(points, live = false, clock = shownClock, gpsFixes = fixes, taps = shownPlaced)
+                TrackMapPanel(points, live = false, clock = shownClock, gpsFixes = fixes, taps = shownPlaced,
+                    picked = selected, whereabouts = r::whereabouts)
             }
         }
     }

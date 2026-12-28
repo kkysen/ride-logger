@@ -23,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 
 internal enum class Plot(val label: String, val icon: RideIcon, val expand: String) {
@@ -79,6 +80,10 @@ internal fun RideViewer(
     onBack: () -> Unit,
     showTaps: Boolean? = null,
     onToggleTaps: () -> Unit = {},
+    /** When a past ride was, under the tabs. */
+    date: String? = null,
+    /** Under both the graph and the map. */
+    footer: (@Composable () -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     val views = rememberSaveableStateHolder()
@@ -97,8 +102,17 @@ internal fun RideViewer(
                     Box(Modifier.size(48.dp))
                 }
             }
+            if (date != null) {
+                Text(
+                    date,
+                    Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+                    style = MaterialTheme.typography.bodyMedium,
+                    textAlign = TextAlign.Center,
+                )
+            }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Box(Modifier.fillMaxSize()) { views.SaveableStateProvider(shown) { content() } }
+            Box(Modifier.fillMaxWidth().weight(1f)) { views.SaveableStateProvider(shown) { content() } }
+            footer?.invoke()
         }
     }
 }

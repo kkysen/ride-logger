@@ -28,6 +28,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableLongState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -68,6 +69,9 @@ private val labels = listOf("5m", "15m", "1h", "All")
 private val ranges = listOf("last 5 minutes", "last 15 minutes", "last hour", "whole ride")
 private const val FOLLOW = -1L
 
+/** No time picked on a past ride (see [SpeedGraphPanel] and [TrackMapPanel]). */
+internal const val NO_TIME = FOLLOW
+
 @Composable
 fun LiveGraphPanel(compact: Boolean, showTaps: Boolean = true) {
     val samples by LiveSeries.samples.collectAsStateWithLifecycle()
@@ -97,6 +101,8 @@ fun SpeedGraphPanel(
     clock: RideClock,
     compact: Boolean = false,
     taps: List<TapMark> = emptyList(),
+    picked: MutableLongState? = null,
+    whereabouts: (Long) -> String? = { null },
 ) {
     if (samples.size < 2 || samples.last().elapsedRealtimeNs <= samples.first().elapsedRealtimeNs) {
         Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
@@ -113,7 +119,8 @@ fun SpeedGraphPanel(
     var window by rememberSaveable(compact) { mutableIntStateOf(initial) }
     var zoomedSpan by rememberSaveable(compact) { mutableLongStateOf(0) }
     var pinnedEnd by rememberSaveable(compact) { mutableLongStateOf(FOLLOW) }
-    var cursor by rememberSaveable(compact) { mutableLongStateOf(FOLLOW) }
+    val own = rememberSaveable(compact) { mutableLongStateOf(FOLLOW) }
+    var cursor by picked ?: own
     var heldEnd by rememberSaveable(compact) { mutableLongStateOf(FOLLOW) }
     var heldSpan by rememberSaveable(compact) { mutableLongStateOf(0) }
     fun reset() {
@@ -127,7 +134,13 @@ fun SpeedGraphPanel(
     val end = if (pastClockOffsetMs == null) maxOf(now, samples.last().elapsedRealtimeNs) else samples.last().elapsedRealtimeNs
     val ride = GraphRange(samples.first().elapsedRealtimeNs, end)
     val viewport = ride.showing(zoomedSpan.takeIf { it > 0 } ?: durations[window], pinnedEnd.takeUnless { it == FOLLOW })
-    val range = if (cursor == FOLLOW) viewport else ride.showing(heldSpan, heldEnd)
+    val held = if (heldSpan > 0) ride.showing(heldSpan, heldEnd) else viewport
+    val range = when (cursor) {
+        FOLLOW -> viewport
+        in held.start..held.end -> held
+        // Picked on the map or from a stat.
+        else -> ride.showing(held.span, cursor + held.span / 2)
+    }
     val visible = range.samplesIn(samples)
     val shownStops = stops.filter { (it.departedNs ?: it.leftNs ?: end) >= range.start && it.stoppedNs <= range.end }
     val shownTaps = taps.filter { it.ns in range.start..range.end }
@@ -136,6 +149,7 @@ fun SpeedGraphPanel(
     val time = selected ?: sample?.elapsedRealtimeNs ?: range.end
     val timeText = clock.time(offset + time / 1_000_000)
     val details = selectionLabel(time, shownStops, shownTaps, end)
+        ?: selected?.let(whereabouts)
         ?: timeline.firstOrNull { time in it.startNs..it.endNs }?.label
     val speed = sample?.speedMps?.takeIf { it.isFinite() }?.let { "%.1f ${Units.speedUnit}".format(Units.speed(it)) } ?: "No data"
     val acceleration = sample?.accelMps2?.takeIf { it.isFinite() }?.let { "%+.2f ${Units.accelUnit}".format(Units.accel(it)) } ?: "No data"

@@ -12,6 +12,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableLongState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -24,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlin.math.abs
 import uniffi.ride_ffi.RideClock
 import uniffi.ride_ffi.SpeedScale
 import uniffi.ride_ffi.speedScaleForTopSpeed
@@ -87,6 +89,8 @@ internal fun TrackMapPanel(
     underground: List<List<LiveTrack.Point>> = emptyList(),
     taps: List<Pair<TapMark, LiveTrack.Point>> = emptyList(),
     controls: RideMapState = rememberRideMapState(live),
+    picked: MutableLongState? = null,
+    whereabouts: (Long) -> String? = { null },
 ) {
     val last = latestPoint(points, underground)
     if (last == null && !live) {
@@ -106,7 +110,18 @@ internal fun TrackMapPanel(
     val follow = controls.mode == CameraMode.Follow
     var station by remember { mutableStateOf<StationLabel?>(null) }
     var failed by remember { mutableStateOf(false) }
-    var selection by remember { mutableStateOf<MapSelection?>(null) }
+    val time = picked?.longValue ?: NO_TIME
+    var chosen by remember { mutableStateOf<MapSelection?>(null) }
+    // Another time may have been picked since, on the graph or from a stat.
+    val selection = remember(chosen, time, points) {
+        if (picked == null || chosen?.point?.elapsedRealtimeNs == time) chosen
+        else if (time == NO_TIME) null
+        else points.pointNear(time)?.let { MapSelection(it) }
+    }
+    fun select(hit: MapSelection?) {
+        chosen = hit
+        picked?.longValue = hit?.point?.elapsedRealtimeNs ?: NO_TIME
+    }
     var showLayers by remember { mutableStateOf(false) }
     var details by remember { mutableStateOf(false) }
     val chosenScale = controls.scale
@@ -145,10 +160,11 @@ internal fun TrackMapPanel(
             }?.let { MapSelection(it) }
         }
     }
-    val shown = selected ?: last?.let { MapSelection(it) }
+    // A past ride's last point is no more to see than any other.
+    val shown = selected ?: last?.takeIf { live }?.let { MapSelection(it) }
     val label = when {
+        selected?.point?.estimated == true -> "Estimated spot"
         selected != null -> "Selected point"
-        !live -> "End of ride"
         last != null && last !== points.lastOrNull() -> "Last estimated spot"
         else -> "Latest fix"
     }
@@ -157,7 +173,7 @@ internal fun TrackMapPanel(
     val network = if (last == null) LiveSpeed.position?.collectAsStateWithLifecycle()?.value else null
     val hint = network?.let { (lat, lon) -> MapCamera(lat, lon, 13.5) }
     fun clearSelection() {
-        selection = null
+        select(null)
         station = null
     }
     BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {
@@ -187,11 +203,11 @@ internal fun TrackMapPanel(
                                         onDrag = { controls.mode = CameraMode.Browse },
                                         onSelect = {
                                             station = null
-                                            selection = it
+                                            select(it)
                                             if (it != null) controls.mode = CameraMode.Browse
                                         },
                                         onStation = {
-                                            selection = null
+                                            select(null)
                                             station = it
                                             controls.mode = CameraMode.Browse
                                         },
@@ -223,6 +239,14 @@ internal fun TrackMapPanel(
                     LaunchedEffect(map, hint, follow) {
                         if (follow && hint != null && hint != initial) Health.guard("map") { map?.moveTo(hint) }
                     }
+                    // Once the map is up, a time picked elsewhere is brought into view.
+                    LaunchedEffect(map, time) {
+                        val point = selection?.point ?: return@LaunchedEffect
+                        val camera = controls.camera ?: initial
+                        if (point != chosen?.point && !camera.shows(point, maxWidth.value.toDouble(), maxHeight.value.toDouble(), 0.8)) {
+                            Health.guard("map") { map?.panTo(point) }
+                        }
+                    }
                     MapTools(
                         live, follow, compact, maxHeight, controls.byAccel, scale, last != null, controls.camera ?: initial,
                         onFollow = {
@@ -249,8 +273,8 @@ internal fun TrackMapPanel(
             if (!small) {
                 when {
                     station != null -> StationSummary(station!!, ::clearSelection)
-                    shown != null -> PointSummary(shown, clock, label, selected != null, onDetails = { details = true }, onClear = ::clearSelection)
-                    else -> MapWaiting(Modifier.fillMaxWidth())
+                    shown != null -> PointSummary(shown, clock, label, whereabouts(shown.point.elapsedRealtimeNs), selected != null, onDetails = { details = true }, onClear = ::clearSelection)
+                    live -> MapWaiting(Modifier.fillMaxWidth())
                 }
             }
         }
@@ -269,6 +293,12 @@ internal fun TrackMapPanel(
 
 // The same initial area as Sunlight, at network scale until a better camera is available.
 private val NETWORK_OVERVIEW = MapCamera(40.7681, -73.9815, 11.8)
+
+/** The path's point nearest a time. */
+private fun List<LiveTrack.Point>.pointNear(ns: Long): LiveTrack.Point? {
+    val i = firstIndexAtOrAfter(ns) { it.elapsedRealtimeNs }
+    return listOfNotNull(getOrNull(i - 1), getOrNull(i)).minByOrNull { abs(it.elapsedRealtimeNs - ns) }
+}
 
 internal data class MapSelection(val point: LiveTrack.Point, val tap: TapMark? = null)
 

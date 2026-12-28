@@ -76,7 +76,7 @@ class PlotUiTest {
                         Plot.Graph -> SpeedGraphPanel(
                             samples,
                             listOf(LiveStop(85_000_000_000, 105_000_000_000, "14 St", true, 88_000_000_000, 103_000_000_000, null)),
-                            listOf(TimelineSegment(0, 480_000_000_000, "subway", false)),
+                            listOf(TimelineSegment(0, 480_000_000_000, "7", false, true, 0x9a38a1u)),
                             1_700_000_000_000, clock,
                             taps = if (taps) listOf(TapMark(88_000_000_000, 1_700_000_088_000, "Doors opening")) else emptyList(),
                         )
