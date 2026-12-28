@@ -1241,6 +1241,7 @@ dependencies = [
  "anyhow",
  "prost",
  "ride-gnss",
+ "ride-rail",
  "ride-session",
  "rustfft",
 ]

@@ -17,6 +17,7 @@ prost-build = "0.14.4"
 protox = "0.10.0"
 ride-fusion = { path = "crates/fusion" }
 ride-gnss = { path = "crates/gnss" }
+ride-rail = { path = "crates/rail" }
 ride-session = { path = "crates/session" }
 rustfft = "6.4.1"
 tempfile = "3"

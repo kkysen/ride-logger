@@ -10,6 +10,7 @@ use std::sync::OnceLock;
 use ride_session::transit_realtime::FeedMessage;
 
 use crate::stations::{PerStation, Station, meters};
+use crate::world::world;
 
 /// The GTFS parent stations (`data/mta/gtfs/stops.txt`, `location_type` 1): stop ID and position.
 const GTFS_STOPS: &str = include_str!("../data/gtfs_stops.csv");
@@ -40,29 +41,27 @@ pub struct Named<'a> {
     pub station: &'a Station,
 }
 
-fn gtfs_stops() -> &'static [(String, f64, f64)] {
-    static STOPS: OnceLock<Vec<(String, f64, f64)>> = OnceLock::new();
-    STOPS.get_or_init(|| {
-        GTFS_STOPS
-            .lines()
-            .skip(1)
-            .filter_map(|line| {
-                let f: Vec<&str> = line.split(',').collect();
-                let [id, lat, lon] = f[..] else { return None };
-                Some((id.to_string(), lat.parse().ok()?, lon.parse().ok()?))
-            })
-            .collect()
-    })
+/// The GTFS parent stations' IDs and positions.
+pub(crate) fn new_york_stops() -> Vec<(String, f64, f64)> {
+    GTFS_STOPS
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            let f: Vec<&str> = line.split(',').collect();
+            let [id, lat, lon] = f[..] else { return None };
+            Some((id.to_string(), lat.parse().ok()?, lon.parse().ok()?))
+        })
+        .collect()
 }
 
 /// A GTFS parent stop's position.
 fn stop_position(id: &str) -> Option<(f64, f64)> {
-    static BY_ID: OnceLock<HashMap<&'static str, (f64, f64)>> = OnceLock::new();
+    static BY_ID: OnceLock<HashMap<String, (f64, f64)>> = OnceLock::new();
     BY_ID
         .get_or_init(|| {
-            gtfs_stops()
-                .iter()
-                .map(|(id, lat, lon)| (id.as_str(), (*lat, *lon)))
+            new_york_stops()
+                .into_iter()
+                .map(|(id, lat, lon)| (id, (lat, lon)))
                 .collect()
         })
         .get(id)
@@ -71,7 +70,8 @@ fn stop_position(id: &str) -> Option<(f64, f64)> {
 
 /// The GTFS parent stop IDs of a station.
 pub fn stop_ids(station: &Station) -> Cow<'static, [&'static str]> {
-    static IDS: PerStation<&'static str> = PerStation::new(|s| stop_ids_within(s, NEAR_M));
+    const IDS: PerStation<&'static str> =
+        PerStation::new(|w| &w.stop_ids, |s| stop_ids_within(s, NEAR_M));
     IDS.get(station)
 }
 
@@ -80,12 +80,15 @@ const OWN_M: f64 = 1.0;
 
 /// The GTFS stop IDs of the station's own platform, not the rest of its complex.
 pub(crate) fn own_stop_ids(station: &Station) -> Cow<'static, [&'static str]> {
-    static IDS: PerStation<&'static str> = PerStation::new(|s| stop_ids_within(s, OWN_M));
+    const IDS: PerStation<&'static str> =
+        PerStation::new(|w| &w.own_stop_ids, |s| stop_ids_within(s, OWN_M));
     IDS.get(station)
 }
 
 fn stop_ids_within(station: &Station, m: f64) -> Vec<&'static str> {
-    gtfs_stops()
+    let m = if station.mapped { OWN_M } else { m };
+    world()
+        .stops
         .iter()
         .filter(|(_, lat, lon)| meters((station.lat, station.lon), (*lat, *lon)) <= m)
         .map(|(id, _, _)| id.as_str())

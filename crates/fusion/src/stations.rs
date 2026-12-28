@@ -6,6 +6,8 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+use crate::world::{Kept, World, world};
+
 const TABLE: &str = include_str!("../data/station_cells.csv");
 /// Every station platform the MTA lists (`data/mta/stations.csv` from data.ny.gov): name, daytime routes, position.
 const ALL: &str = include_str!("../data/stations.csv");
@@ -17,6 +19,8 @@ pub struct Station {
     pub lines: Vec<String>,
     pub lat: f64,
     pub lon: f64,
+    /// From OpenStreetMap, outside New York: one station has all its platforms, so another by it is another station.
+    pub mapped: bool,
 }
 
 fn table() -> &'static HashMap<i64, Station> {
@@ -37,6 +41,7 @@ fn table() -> &'static HashMap<i64, Station> {
                         lines: in_order(lines.split_whitespace().map(str::to_uppercase).collect()),
                         lat: lat.parse().ok()?,
                         lon: lon.parse().ok()?,
+                        mapped: false,
                     },
                 ))
             })
@@ -93,7 +98,7 @@ const R211: CarModel = model("R211", Some(true), Some(true));
 /// Not NTT-chimed; whether they have beacons isn't known.
 const R68: CarModel = model("R68", Some(false), None);
 
-/// The car models a line runs, as the rider knows them; none for a line whose fleet isn't known.
+/// The car models a line of New York's runs, as the rider knows them; none for a line whose fleet isn't known.
 pub fn car_models(line: &str) -> Option<&'static [CarModel]> {
     Some(match line {
         "1" => &[R62A],
@@ -161,45 +166,50 @@ pub fn car_type(ntt: Option<bool>, beacons: bool, lines: &[String]) -> Option<Ca
     })
 }
 
+/// Every station known, New York's first.
 pub(crate) fn all() -> &'static [Station] {
-    static ALL_STATIONS: OnceLock<Vec<Station>> = OnceLock::new();
-    ALL_STATIONS.get_or_init(|| {
-        ALL.lines()
-            .skip(1)
-            .filter_map(|line| {
-                let f: Vec<&str> = line.split(',').collect();
-                let [name, lines, lat, lon] = f[..] else {
-                    return None;
-                };
-                Some(Station {
-                    name: name.to_string(),
-                    lines: in_order(lines.split_whitespace().map(str::to_string).collect()),
-                    lat: lat.parse().ok()?,
-                    lon: lon.parse().ok()?,
-                })
+    &world().stations
+}
+
+/// Every station the MTA lists.
+pub(crate) fn new_york() -> Vec<Station> {
+    ALL.lines()
+        .skip(1)
+        .filter_map(|line| {
+            let f: Vec<&str> = line.split(',').collect();
+            let [name, lines, lat, lon] = f[..] else {
+                return None;
+            };
+            Some(Station {
+                name: name.to_string(),
+                lines: in_order(lines.split_whitespace().map(str::to_string).collect()),
+                lat: lat.parse().ok()?,
+                lon: lon.parse().ok()?,
+                mapped: false,
             })
-            .collect()
-    })
+        })
+        .collect()
 }
 
 /// A list worked out from a listed station alone, once per station: what's near it takes a scan of every other,
 /// and matching trips asks for each of the rider's stops, for every trip, at every status.
 pub(crate) struct PerStation<T: 'static> {
-    of: OnceLock<Vec<OnceLock<Vec<T>>>>,
+    of: fn(&'static World) -> &'static Kept<T>,
     make: fn(&Station) -> Vec<T>,
 }
 
 impl<T: Clone> PerStation<T> {
-    pub(crate) const fn new(make: fn(&Station) -> Vec<T>) -> Self {
-        Self {
-            of: OnceLock::new(),
-            make,
-        }
+    pub(crate) const fn new(
+        of: fn(&'static World) -> &'static Kept<T>,
+        make: fn(&Station) -> Vec<T>,
+    ) -> Self {
+        Self { of, make }
     }
 
     /// `station`'s, kept if it's one of [`all`] itself; worked out again for any other (a copy, or a tagged cell's).
-    pub(crate) fn get(&'static self, station: &Station) -> Cow<'static, [T]> {
-        let all = all();
+    pub(crate) fn get(&self, station: &Station) -> Cow<'static, [T]> {
+        let world = world();
+        let all = &world.stations;
         let from_start = std::ptr::from_ref(station)
             .addr()
             .wrapping_sub(all.as_ptr().addr());
@@ -207,10 +217,7 @@ impl<T: Clone> PerStation<T> {
         if !all.get(i).is_some_and(|s| std::ptr::eq(s, station)) {
             return Cow::Owned((self.make)(station));
         }
-        let of = self
-            .of
-            .get_or_init(|| all.iter().map(|_| OnceLock::new()).collect());
-        Cow::Borrowed(of[i].get_or_init(|| (self.make)(station)))
+        Cow::Borrowed((self.of)(world)[i].get_or_init(|| (self.make)(station)))
     }
 }
 
@@ -232,16 +239,16 @@ pub fn on_lines(station: &'static Station, lines: &[String]) -> &'static Station
     }
     all()
         .iter()
-        .filter(|s| serves(s))
+        .filter(|s| serves(s) && same_complex(station, s))
         .map(|s| (s, meters((station.lat, station.lon), (s.lat, s.lon))))
-        .filter(|&(_, d)| d <= COMPLEX_M)
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map_or(station, |(s, _)| s)
 }
 
 /// Every line of a station's complex: what the rider may take next from it.
 pub fn complex_lines(station: &Station) -> Cow<'static, [String]> {
-    static LINES: PerStation<String> = PerStation::new(|s| lines_within(s, COMPLEX_M));
+    const LINES: PerStation<String> =
+        PerStation::new(|w| &w.complex_lines, |s| lines_within(s, COMPLEX_M));
     LINES.get(station)
 }
 
@@ -249,7 +256,7 @@ pub fn complex_lines(station: &Station) -> Cow<'static, [String]> {
 fn lines_within(station: &Station, m: f64) -> Vec<String> {
     let mut lines: Vec<String> = all()
         .iter()
-        .filter(|s| meters((station.lat, station.lon), (s.lat, s.lon)) <= m)
+        .filter(|s| within(station, s, m))
         .flat_map(|s| s.lines.iter().cloned())
         .chain(station.lines.iter().cloned())
         .collect();
@@ -261,7 +268,8 @@ fn lines_within(station: &Station, m: f64) -> Vec<String> {
 /// The lines of `station` and of any other listed at the same spot: the MTA lists some platforms apart
 /// at one position (Queensboro Plaza's 7 and N/W), so a stop named at one may be at the other.
 pub fn same_spot_lines(station: &Station) -> Cow<'static, [String]> {
-    static LINES: PerStation<String> = PerStation::new(|s| lines_within(s, SAME_SPOT_M));
+    const LINES: PerStation<String> =
+        PerStation::new(|w| &w.same_spot_lines, |s| lines_within(s, SAME_SPOT_M));
     LINES.get(station)
 }
 
@@ -270,10 +278,7 @@ const SAME_SPOT_M: f64 = 1.0;
 
 /// The listed stations of `station`'s complex (within [`COMPLEX_M`]), itself among them.
 pub fn complex(station: &Station) -> impl Iterator<Item = &'static Station> {
-    let at = (station.lat, station.lon);
-    all()
-        .iter()
-        .filter(move |s| meters(at, (s.lat, s.lon)) <= COMPLEX_M)
+    all().iter().filter(move |s| same_complex(station, s))
 }
 
 /// Whether `line` stops at `station` or another part of its complex.
@@ -282,11 +287,18 @@ pub fn serves(station: &Station, line: &str) -> bool {
 }
 
 /// How far apart (m) the parts of one station complex can be (Times Sq to 42 St-Port Authority is about 250).
-const COMPLEX_M: f64 = 350.0;
+pub(crate) const COMPLEX_M: f64 = 350.0;
 
 /// Whether two stations are of one complex (within [`COMPLEX_M`]): a train standing at one may have either named.
 pub fn same_complex(a: &Station, b: &Station) -> bool {
-    meters((a.lat, a.lon), (b.lat, b.lon)) <= COMPLEX_M
+    within(a, b, COMPLEX_M)
+}
+
+/// Whether two stations are within `m` meters, or are the same one if either is [`Station::mapped`]:
+/// 11 St and 13 St on the SEPTA L are 246 m apart.
+fn within(a: &Station, b: &Station, m: f64) -> bool {
+    let m = if a.mapped || b.mapped { SAME_SPOT_M } else { m };
+    meters((a.lat, a.lon), (b.lat, b.lon)) <= m
 }
 
 /// The station a registered LTE cell serves, if it's one the rider has tagged, by the MTA's name for it.

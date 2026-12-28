@@ -13,75 +13,78 @@ use crate::live_speed::{SUBWAY_MAX_SPEED_MPS, subway_accel_limits};
 use crate::position::PositionEstimate;
 use crate::stations::{Station, meters};
 use crate::trips::{line_of_route, own_stop_ids, stop_ids};
+use crate::world::world;
 
 const TRACK: &[u8] = include_bytes!("../data/subway_track.bin");
 
-struct Shape {
-    route: String,
-    points: Vec<(f64, f64)>,
+pub(crate) struct Shape {
+    pub route: String,
+    pub points: Vec<(f64, f64)>,
     /// Meters along the shape at each point.
-    along: Vec<f64>,
+    pub along: Vec<f64>,
     /// Parent stop IDs and their point's index.
-    stops: Vec<(String, usize)>,
+    pub stops: Vec<(String, usize)>,
 }
 
 fn shapes() -> &'static [Shape] {
-    static SHAPES: OnceLock<Vec<Shape>> = OnceLock::new();
-    SHAPES.get_or_init(|| {
-        let mut b = TRACK;
-        let mut out = Vec::new();
-        while !b.is_empty() {
-            let mut take = |n: usize| {
-                let (head, rest) = b.split_at(n);
-                b = rest;
-                head
-            };
-            let n = take(1)[0] as usize;
-            let route = String::from_utf8_lossy(take(n)).into_owned();
-            let n = u16::from_le_bytes(take(2).try_into().unwrap()) as usize;
-            let points: Vec<(f64, f64)> = (0..n)
-                .map(|_| {
-                    let p = take(8);
-                    let lat = i32::from_le_bytes(p[0..4].try_into().unwrap());
-                    let lon = i32::from_le_bytes(p[4..8].try_into().unwrap());
-                    (f64::from(lat) * 1e-5, f64::from(lon) * 1e-5)
-                })
-                .collect();
-            let mut along = vec![0.0];
-            for w in points.windows(2) {
-                along.push(along.last().unwrap() + meters(w[0], w[1]));
-            }
-            let n = u16::from_le_bytes(take(2).try_into().unwrap()) as usize;
-            let stops = (0..n)
-                .map(|_| {
-                    let k = take(1)[0] as usize;
-                    let id = String::from_utf8_lossy(take(k)).into_owned();
-                    let i = u16::from_le_bytes(take(2).try_into().unwrap()) as usize;
-                    (id, i)
-                })
-                .collect();
-            out.push(Shape {
-                route,
-                points,
-                along,
-                stops,
-            });
+    &world().shapes
+}
+
+/// The MTA's, from its GTFS.
+pub(crate) fn new_york_shapes() -> Vec<Shape> {
+    let mut b = TRACK;
+    let mut out = Vec::new();
+    while !b.is_empty() {
+        let mut take = |n: usize| {
+            let (head, rest) = b.split_at(n);
+            b = rest;
+            head
+        };
+        let n = take(1)[0] as usize;
+        let route = String::from_utf8_lossy(take(n)).into_owned();
+        let n = u16::from_le_bytes(take(2).try_into().unwrap()) as usize;
+        let points: Vec<(f64, f64)> = (0..n)
+            .map(|_| {
+                let p = take(8);
+                let lat = i32::from_le_bytes(p[0..4].try_into().unwrap());
+                let lon = i32::from_le_bytes(p[4..8].try_into().unwrap());
+                (f64::from(lat) * 1e-5, f64::from(lon) * 1e-5)
+            })
+            .collect();
+        let mut along = vec![0.0];
+        for w in points.windows(2) {
+            along.push(along.last().unwrap() + meters(w[0], w[1]));
         }
-        out
-    })
+        let n = u16::from_le_bytes(take(2).try_into().unwrap()) as usize;
+        let stops = (0..n)
+            .map(|_| {
+                let k = take(1)[0] as usize;
+                let id = String::from_utf8_lossy(take(k)).into_owned();
+                let i = u16::from_le_bytes(take(2).try_into().unwrap()) as usize;
+                (id, i)
+            })
+            .collect();
+        out.push(Shape {
+            route,
+            points,
+            along,
+            stops,
+        });
+    }
+    out
 }
 
 /// The track's points every [`GRID_STEP_M`] or less, with each one's line, by grid cell (1e-3 degrees),
 /// for nearest-point lookups (see [`track_m`]).
-type TrackGrid = std::collections::HashMap<(i32, i32), Vec<(f64, f64, u16)>>;
+pub(crate) type TrackGrid = std::collections::HashMap<(i32, i32), Vec<(f64, f64, u16)>>;
 const GRID_STEP_M: f64 = 10.0;
 
 fn grid() -> &'static (TrackGrid, Vec<String>) {
-    static GRID: OnceLock<(TrackGrid, Vec<String>)> = OnceLock::new();
-    GRID.get_or_init(|| {
+    let world = world();
+    world.grid.get_or_init(|| {
         let mut grid = TrackGrid::default();
         let mut lines: Vec<String> = Vec::new();
-        for shape in shapes() {
+        for shape in &world.shapes {
             let line = line_of_route(&shape.route);
             let k = lines.iter().position(|l| *l == line).unwrap_or_else(|| {
                 lines.push(line);

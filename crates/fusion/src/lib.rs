@@ -22,3 +22,4 @@ pub mod track;
 pub mod trips;
 pub mod vertical;
 pub mod walking;
+pub mod world;
