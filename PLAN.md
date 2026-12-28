@@ -2123,7 +2123,7 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
       trains, speed limits, and stops from the map's tracks (`5dae609`), the download while recording (`c847793`),
       and the downloaded tracks on the map with no network (`7934acc`).
       The phone always asks the public server for now: about 2.5 MB downloaded for Philadelphia's square, and 84 KB kept.
-      At that size, hosting files built ahead may not be worth it; the rider hasn't decided.
+      At that size, no files are built ahead or hosted for now (rider, 2026-12-28: "yes skip for now").
       SEPTA's stations are named from OpenStreetMap, without its GTFS.
     - Replayed with it: Amtrak lists only Newark and Trenton, both within 11 s of the taps, and none of the 10 false stops.
       On 75 NYC rides, not listing a stop while GNSS has the train moving fast takes the stops listed from 895 to 836,
@@ -2177,6 +2177,18 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
       Not checked yet: whether Amtrak has live times that can be used (no official feed was found, item 65), and SEPTA's for the L and T.
       Without live times, the timetable (GTFS) shifted by the delay at the last stop found could do.
     - Both are evidence to weigh, not stops by themselves: trains run late, skip stops, and wait outside stations.
+71. **High priority, before item 70:** check that listing fewer stops on the NYC rides isn't a regression
+    (rider, 2026-12-28: "make sure this isn't a regression, but not rn").
+    Since `5dae609`, no stop is listed while GNSS has the train moving fast: 836 stops instead of 895 on 75 NYC rides,
+    and 487 of the 518 tapped ones found instead of 488 (item 65).
+    The taps don't settle it: not every stop is tapped, so a real one could be among those gone and not show in that count.
+    - To do: go through every stop that's gone or moved, on the 21 or so rides that changed,
+      and tell whether each was real from GNSS's speed and position, the doors, the train feeds, and the stations in order on the line.
+    - Also check what else changed with them: the station names, the lines, and the live status
+      (on Tue Oct 27, 10:04 pm, 2 stops moved by 2 to 4 s, and some status lines are gone).
+    - Then fix any real stop lost, Gun Hill Rd on that ride first.
+    - Tools: `data/work/rail/final.sh` and `tapcheck.py`, with the outputs from before in `data/work/rail/shown/*-old.txt`: keep those.
+      The `*-final.txt` there are from the variant that was dropped (835 stops), so run it again first.
 
 ## Future: flights
 - Same logger, in airplane mode: GNSS is receive-only and usually keeps working; needs a window seat, expect weak signal and gaps.
