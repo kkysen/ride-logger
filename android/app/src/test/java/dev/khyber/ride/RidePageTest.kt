@@ -3,7 +3,12 @@ package dev.khyber.ride
 import android.graphics.Bitmap
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.pinch
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -91,6 +96,14 @@ class RidePageTest {
         save("ride-graph-picked")
         ui.onNodeWithContentDescription("Clear selected time").performClick()
         ui.runOnIdle { assertEquals(NO_TIME, picked.longValue) }
+        ui.onNodeWithText("5m").performClick()
+        ui.runOnIdle { picked.longValue = 560 * second }
+        save("ride-graph-stop")
+        ui.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress)).performTouchInput {
+            val stop = center + Offset(100f, 0f)
+            pinch(stop - Offset(50f, 0f), stop - Offset(300f, 0f), stop + Offset(50f, 0f), stop + Offset(300f, 0f))
+        }
+        save("ride-graph-doors")
     }
 
     @Test

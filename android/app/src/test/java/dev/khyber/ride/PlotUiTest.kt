@@ -56,8 +56,8 @@ class PlotUiTest {
         ui.onNodeWithText("5m").performClick().assertIsSelected()
         drag()
         ui.onNodeWithText("5m").assertIsNotSelected()
-        ui.onNodeWithContentDescription("Reset").performClick()
-        ui.onNodeWithText("5m").assertIsSelected()
+        // Picking a range is the way back from any zoom or pan.
+        ui.onNodeWithText("5m").performClick().assertIsSelected()
     }
 
     @Test

@@ -15,10 +15,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -256,14 +258,14 @@ fun SpeedGraphPanel(
             if (!compact) {
                 val showHint = room >= minHeight + axisHeight * 2
                 if (showHint || selected == null) {
-                    RangePicker(window, zoomedSpan > 0 || pinnedEnd != FOLLOW, selected != null, {
+                    RangePicker(window, zoomedSpan > 0 || pinnedEnd != FOLLOW) {
                         reset()
                         window = it
-                    }, { if (selected != null) clear() else reset() })
+                    }
                 }
                 if (showHint || selected != null) {
                     Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 14.dp).height(if (showHint) axisHeight * 2 else 48.dp),
+                        Modifier.fillMaxWidth().padding(start = 14.dp).height(maxOf(axisHeight * 2, 48.dp)),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -271,13 +273,15 @@ fun SpeedGraphPanel(
                             when {
                                 selected != null -> details.orEmpty()
                                 dragToInspect -> "Tap or drag to inspect"
-                                else -> "Pinch to zoom, drag to pan, double-tap to reset"
+                                else -> "Pinch to zoom, drag to pan, double-tap to undo"
                             },
                             Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant,
                         )
                         Text(timeText, style = MaterialTheme.typography.labelMedium, color = colors.onSurface, maxLines = 1)
-                        if (!showHint) RideIconButton(RideIcon.Close, "Clear selected time", ::clear)
+                        // Its place is kept, so the time beside it doesn't move.
+                        if (selected != null) RideIconButton(RideIcon.Close, "Clear selected time", ::clear)
+                        else Spacer(Modifier.width(48.dp))
                     }
                 }
                 if (timeline.isNotEmpty() && spacious) {
@@ -324,7 +328,7 @@ fun SpeedGraphPanel(
 }
 
 @Composable
-private fun RangePicker(window: Int, changed: Boolean, selected: Boolean, onPick: (Int) -> Unit, reset: () -> Unit) {
+private fun RangePicker(window: Int, changed: Boolean, onPick: (Int) -> Unit) {
     val colors = MaterialTheme.colorScheme
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 8.dp),
@@ -355,12 +359,6 @@ private fun RangePicker(window: Int, changed: Boolean, selected: Boolean, onPick
                 }
             }
         }
-        RideIconButton(
-            if (selected) RideIcon.Close else RideIcon.Fit,
-            if (selected) "Clear selected time" else "Reset",
-            reset,
-            enabled = changed || selected,
-        )
     }
 }
 
@@ -385,9 +383,14 @@ private fun PlotHeading(label: String, value: String, color: Color, hint: String
 private fun selectionLabel(ns: Long, stops: List<LiveStop>, taps: List<TapMark>, end: Long): String? {
     val event = taps.minByOrNull { abs(it.ns - ns) }?.takeIf { abs(it.ns - ns) < 500_000_000L }
     val stop = stops.firstOrNull { ns in it.stoppedNs..(it.departedNs ?: it.leftNs ?: end) }
-    val dwell = stop?.let { clockDuration(((it.departedNs ?: it.leftNs ?: end) - it.stoppedNs) / 1e9) }
-    val doors = stop?.doorsOpenNs?.let { clockDuration(((stop.doorsClosedNs ?: stop.departedNs ?: stop.leftNs ?: end) - it) / 1e9) }
+    val parts = stop?.let { stopParts(it, end) }
+    fun time(seconds: Double) = clockDuration(seconds)
     return listOfNotNull(
-        event?.label, stop?.let { it.station ?: "Stop" }, dwell?.let { "Dwell $it" }, doors?.let { "Doors $it" },
+        event?.label,
+        stop?.let { it.station ?: "Stop" },
+        parts?.let { "Stopped ${time(it.whole)}" },
+        parts?.toOpen?.let { "doors opened after ${time(it)}" },
+        parts?.open?.let { "open ${time(it)}" },
+        parts?.toMove?.let { "moved ${time(it)} after closing" },
     ).joinToString(" · ").ifEmpty { null }
 }
