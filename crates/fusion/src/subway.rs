@@ -50,6 +50,15 @@ const ON_TRACK_HOLD_NS: i64 = 30_000_000_000;
 /// It was out of the subway at each station of the 5 from 10:26 to 10:45 pm, so its stops weren't counted
 /// (Tue Oct 27, 10:04 pm).
 const BY_TRACK_HOLD_NS: i64 = 120_000_000_000;
+/// A good fix this fast (m/s), faster than the rider runs, well off the track is a car or bus on the road,
+/// and so is what it does next, along or across the track: nobody boards a train at speed.
+/// A car driving over the Franklin Av shuttle and by Broadway Junction was in the subway for half a minute
+/// and 1:47 (Sat Nov 28, 11:50 pm). Until no fix is that fast for [`ON_ROAD_HOLD_NS`], longer than a red light,
+/// or for [`ON_ROAD_TRACK_M`] every one is by the track, farther than a road goes under one.
+const ON_ROAD_MPS: f64 = 8.0;
+const ON_ROAD_ACCURACY_M: f64 = 15.0;
+const ON_ROAD_HOLD_NS: i64 = 150_000_000_000;
+const ON_ROAD_TRACK_M: f64 = 2000.0;
 /// Open track points (1e-5 degrees) by grid cell (1e-3 degrees), for nearest-point lookups.
 type TrackGrid = std::collections::HashMap<(i32, i32), Vec<(i32, i32)>>;
 
@@ -120,6 +129,11 @@ pub struct SubwayDetector {
     by_track: bool,
     /// Whether the latest good fix while moving was well off open track: on a street, or a road.
     on_street: bool,
+    /// The latest fast fix of a car or bus (see [`ON_ROAD_MPS`]), and how far it's gone by the track since the
+    /// last off it, with where that's from.
+    on_road_ns: Option<i64>,
+    by_track_m: f64,
+    last_fix_at: Option<(f64, f64)>,
     /// The current magnetometer window: its start, and the count, sum, and sum of squares of |B| (uT).
     mag_window: Option<(i64, f64, f64, f64)>,
     last_mag_burst_ns: Option<i64>,
@@ -178,9 +192,29 @@ impl SubwayDetector {
                 self.last_moving_fix_ns = Some(t_ns);
                 self.on_street = off_track;
             }
+            let here = self.in_subway(t_ns);
+            let moved = self.last_fix_at.replace((lat, lon));
+            if off_track {
+                self.by_track_m = 0.0;
+            } else if let Some(p) = moved {
+                self.by_track_m += meters(p, (lat, lon));
+            }
+            if self
+                .on_road_ns
+                .is_some_and(|r| t_ns - r > ON_ROAD_HOLD_NS || self.by_track_m > ON_ROAD_TRACK_M)
+            {
+                self.on_road_ns = None;
+            }
+            if speed_mps.is_some_and(|v| v >= ON_ROAD_MPS)
+                && accuracy_m.is_some_and(|a| a <= ON_ROAD_ACCURACY_M)
+                && ((off_track && !here) || self.on_road_ns.is_some())
+            {
+                self.on_road_ns = Some(t_ns);
+            }
             self.by_track &= !off_track;
             if speed_mps.is_some_and(|v| v >= ON_TRACK_MPS)
                 && accuracy_m.is_some_and(|a| a <= ON_TRACK_M)
+                && self.on_road_ns.is_none()
                 && track_m.is_some_and(|d| d <= ON_TRACK_M)
             {
                 self.last_on_track_ns = Some(t_ns);
@@ -196,6 +230,11 @@ impl SubwayDetector {
             self.away = !in_new_york(at);
             self.place = Some(at);
         }
+    }
+
+    /// Whether it's in a car or bus on the road (see [`ON_ROAD_MPS`]).
+    pub fn on_road(&self, t_ns: i64) -> bool {
+        self.on_road_ns.is_some_and(|r| t_ns - r <= ON_ROAD_HOLD_NS)
     }
 
     pub fn on_train(&self) -> bool {
@@ -381,5 +420,30 @@ mod tests {
         assert!(d.in_subway(60 * S));
         d.on_fix(70 * S, 40.7455, -73.8913, Some(5.0), Some(1.2));
         assert!(!d.in_subway(71 * S));
+    }
+
+    #[test]
+    fn a_car_over_or_under_the_track_isnt_a_train() {
+        // Along Roosevelt Av under the 7, west from 74 St: 1e-4 degrees of longitude is 8.4 m.
+        let along = |i: i64| (40.74685 - 4.2e-5 * i as f64, -73.89135 - 5e-4 * i as f64);
+        assert!((0..20).all(|i| open_track_m(along(i).0, along(i).1).is_some_and(|d| d < 60.0)));
+        let ride = |from: (f64, f64)| {
+            let mut d = SubwayDetector::default();
+            d.on_fix(0, from.0, from.1, Some(5.0), Some(12.0));
+            (0..15).any(|i| {
+                let (lat, lon) = along(i);
+                d.on_fix((i + 1) * 4 * S, lat, lon, Some(5.0), Some(11.0));
+                d.in_subway((i + 1) * 4 * S)
+            })
+        };
+        assert!(ride(along(0)));
+        // The same, but from a block south at 27 mph.
+        assert!(!ride((40.7455, -73.8913)));
+        // Two and a half minutes after getting out of the car, a train.
+        let mut d = SubwayDetector::default();
+        d.on_fix(0, 40.7455, -73.8913, Some(5.0), Some(12.0));
+        assert!(d.on_road(100 * S) && !d.on_road(151 * S));
+        d.on_fix(160 * S, 40.74685, -73.89135, Some(5.0), Some(12.0));
+        assert!(!d.on_road(160 * S) && d.in_subway(160 * S));
     }
 }

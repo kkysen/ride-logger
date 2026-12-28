@@ -3966,6 +3966,8 @@ impl Fusion {
                     .map(|(_, s)| s)
             })
             .or_else(|| self.cell.and_then(|(_, c)| stations::of_cell(c)))
+            // A car at a red light by a station isn't stopping at it.
+            .filter(|_| !self.context.subway.on_road(stop.t_ns))
             .map(|s| stations::on_lines(s, &self.riding_lines(stop.t_ns)));
         // A stop put near it while this lurch was still being decided was this one, dated less well;
         // but it stays if this lurch may be none (see `stop_records`).
