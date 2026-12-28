@@ -26,35 +26,49 @@ const ON_TRACK_M: f64 = 60.0;
 const BY_TRACK_M: f64 = 300.0;
 /// A way along the track over this many times the straight line, and this (m) more, isn't the way the train went.
 const DETOUR: (f64, f64) = (2.5, 500.0);
+/// Where Android puts the phone with no GNSS counts at the ride's ends, before its first place or after its last:
+/// when it's this sure (m), for this long (s) at least, within [`BY_TRACK_M`]. In Penn Station it was good to 40 m
+/// for the first minute, and the first good fix was 5 minutes later, out of the tunnel in New Jersey
+/// (Thu Dec 24, 1:37 pm). Only one place, as it jumps about once moving.
+const NETWORK_M: f64 = 100.0;
+const NETWORK_STAYS_S: f64 = 20.0;
 /// Two lines meet where their stops are within this (m).
 const TRANSFER_M: f64 = 150.0;
 
-/// Where the rider was from one time to another: at a station, or a good fix.
+/// Where the rider was from one time to another: at a station, by Android's location, or a good fix.
 #[derive(Clone, Copy, Debug)]
 struct Place {
     from_ns: i64,
     to_ns: i64,
     at: (f64, f64),
     station: Option<&'static Station>,
+    /// Within this (m) of the track it's on.
+    within_m: f64,
 }
+
+/// Android's own location without GNSS: its time, place, and accuracy (m).
+pub type NetworkFix = (i64, (f64, f64), f64);
 
 /// Moves `positions` where there's no good fix (`good_fix_ns`) onto the track, by the share of the distance the
 /// smoothed `speeds` cover, or onto a straight line where no track joins the places before and after.
 /// Each stretch starts and ends at those places, so the path doesn't jump.
+/// Before the first good fix there are no positions, so where the ride started is added from `network`.
 /// `skip` leaves one stop out (for scoring).
 pub fn join(
-    positions: &mut [PositionEstimate],
+    positions: &mut Vec<PositionEstimate>,
     speeds: &[SmoothedSpeed],
     records: &[StopRecord],
     good_fix_ns: &[i64],
+    network: &[NetworkFix],
     skip: Option<usize>,
 ) -> Joined {
     let (_, stats) = legs(records, good_fix_ns, skip);
-    let places = places(positions, records, good_fix_ns, skip);
+    let mut places = places(positions, records, good_fix_ns, skip);
+    add_ends(&mut places, positions, speeds, network);
     let (Some(first), Some(last)) = (places.first().copied(), places.last().copied()) else {
         return stats;
     };
-    for p in places.iter().filter(|p| p.station.is_some()) {
+    for p in places.iter().filter(|p| p.to_ns > p.from_ns) {
         put(positions, p.from_ns, p.to_ns, |_| p.at);
     }
     for w in places.windows(2) {
@@ -114,6 +128,65 @@ pub fn join(
     stats
 }
 
+/// Adds where the ride started and ended by Android's location, where that's before or after the places known.
+fn add_ends(
+    places: &mut Vec<Place>,
+    positions: &mut Vec<PositionEstimate>,
+    speeds: &[SmoothedSpeed],
+    network: &[NetworkFix],
+) {
+    let (Some(first), Some(last)) = (places.first().copied(), places.last().copied()) else {
+        return;
+    };
+    let gap = (NETWORK_STAYS_S * 1e9) as i64;
+    let start = |x: &&NetworkFix| x.0 < first.from_ns - gap;
+    let end = |x: &&NetworkFix| x.0 > last.to_ns + gap;
+    if let Some(p) = stay(network.iter().take_while(start)) {
+        // A sample at each speed from there on, where the filter had no place to start from.
+        let known = positions
+            .first()
+            .map_or(i64::MAX, |p| p.elapsed_realtime_ns);
+        let before = within(speeds, p.from_ns, known.saturating_sub(1));
+        let mut all: Vec<PositionEstimate> = before
+            .iter()
+            .map(|s| PositionEstimate {
+                elapsed_realtime_ns: s.elapsed_realtime_ns,
+                lat: p.at.0,
+                lon: p.at.1,
+                sigma_m: BY_TRACK_M,
+                velocity: [0.0; 2],
+            })
+            .collect();
+        all.append(positions);
+        *positions = all;
+        places.insert(0, p);
+    }
+    if last.station.is_none()
+        && let Some(p) = stay(network.iter().rev().take_while(end))
+    {
+        places.push(p);
+    }
+}
+
+/// Where the phone stayed from the first of `fixes` on, in either order in time, at its surest.
+fn stay<'a>(fixes: impl Iterator<Item = &'a NetworkFix>) -> Option<Place> {
+    let sure: Vec<&NetworkFix> = fixes.filter(|x| x.2 <= NETWORK_M).collect();
+    let first = sure.first()?;
+    let stayed = sure
+        .iter()
+        .take_while(|x| meters(x.1, first.1) <= BY_TRACK_M);
+    let last = stayed.clone().last()?;
+    let (from_ns, to_ns) = (first.0.min(last.0), first.0.max(last.0));
+    let at = stayed.min_by(|a, b| a.2.total_cmp(&b.2))?.1;
+    (seconds(from_ns, to_ns) >= NETWORK_STAYS_S).then_some(Place {
+        from_ns,
+        to_ns,
+        at,
+        station: None,
+        within_m: BY_TRACK_M,
+    })
+}
+
 /// The good fixes, and the stations stopped at with none near, in time order and apart.
 fn places(
     positions: &[PositionEstimate],
@@ -136,6 +209,7 @@ fn places(
                 to_ns: end.max(r.stopped_ns),
                 at: (station.lat, station.lon),
                 station: Some(station),
+                within_m: 0.0,
             }
         })
         .filter(|p| {
@@ -164,6 +238,7 @@ fn places(
                 to_ns: t,
                 at: (p.lat, p.lon),
                 station: None,
+                within_m: ON_TRACK_M,
             });
         }
     }
@@ -288,7 +363,7 @@ fn stretch(shape: &Shape, a: (On, (f64, f64)), b: (On, (f64, f64))) -> Track {
 fn track_between(a: &Place, b: &Place) -> Option<Track> {
     let limit = meters(a.at, b.at) * DETOUR.0 + DETOUR.1;
     let both_fixes = a.station.is_none() && b.station.is_none();
-    let within_m = if both_fixes { ON_TRACK_M } else { BY_TRACK_M };
+    let within = |p: &Place| if both_fixes { p.within_m } else { BY_TRACK_M };
     let serves = |shape: &Shape| {
         let line = line_of_route(&shape.route);
         [a, b]
@@ -298,11 +373,11 @@ fn track_between(a: &Place, b: &Place) -> Option<Track> {
     };
     let from: Vec<(&Shape, On)> = shapes()
         .iter()
-        .filter_map(|s| Some((s, on(s, a, within_m)?)))
+        .filter_map(|s| Some((s, on(s, a, within(a))?)))
         .collect();
     let to: Vec<(&Shape, On)> = shapes()
         .iter()
-        .filter_map(|s| Some((s, on(s, b, within_m)?)))
+        .filter_map(|s| Some((s, on(s, b, within(b))?)))
         .collect();
     let along = |shape: &Shape, p: &On, q: &On| {
         let m = |o: &On| shape.along[o.1] + meters(shape.points[o.1], o.2);
@@ -425,7 +500,7 @@ mod tests {
             })
             .collect();
         let fix_ns: Vec<i64> = fixes.iter().map(|f| f.0 * S).collect();
-        join(&mut positions, &speeds, records, &fix_ns, None);
+        join(&mut positions, &speeds, records, &fix_ns, &[], None);
         positions.iter().map(|p| (p.lat, p.lon)).collect()
     }
 
@@ -497,5 +572,45 @@ mod tests {
         let fixes: Vec<_> = (0..=60).map(|t| (t, front)).collect();
         let path = joined(60, &[stop(a, 20, 40)], &fixes);
         assert!(path.iter().all(|&p| p == front));
+    }
+
+    #[test]
+    fn a_ride_started_underground_starts_where_android_has_it() {
+        // At Bedford Av by the network for 40 s, and the first fix 200 s in, by 1 Av.
+        let (a, b) = (station("Bedford Av", "L"), station("1 Av", "L"));
+        let near = |d: f64| (a.lat + d, a.lon);
+        let network = [
+            (5 * S, near(1e-3), 90.0),
+            (20 * S, near(2e-4), 40.0),
+            (45 * S, near(-1e-3), 95.0),
+            // Moving, it jumps about.
+            (80 * S, (40.7, -73.9), 100.0),
+        ];
+        let speeds: Vec<_> = (0..=210)
+            .map(|t| SmoothedSpeed {
+                elapsed_realtime_ns: t * S,
+                speed_mps: if t < 50 { 0.0 } else { 12.0 },
+                sigma_mps: 1.0,
+                forward_mps: 0.0,
+                backward_mps: 0.0,
+                accel_mps2: 0.0,
+            })
+            .collect();
+        let mut positions: Vec<_> = (200..=210)
+            .map(|t| PositionEstimate {
+                elapsed_realtime_ns: t * S,
+                lat: b.lat,
+                lon: b.lon,
+                sigma_m: 3.0,
+                velocity: [0.0; 2],
+            })
+            .collect();
+        let fixes: Vec<i64> = (200..=210).map(|t| t * S).collect();
+        join(&mut positions, &speeds, &[], &fixes, &network, None);
+        assert_eq!(positions[0].elapsed_realtime_ns, 5 * S);
+        assert_eq!((positions[0].lat, positions[0].lon), near(2e-4));
+        let path: Vec<_> = positions.iter().map(|p| (p.lat, p.lon)).collect();
+        assert_follows(&path, &["L".into()]);
+        assert_eq!(path.len(), 206);
     }
 }

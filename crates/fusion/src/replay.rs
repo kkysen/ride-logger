@@ -549,7 +549,14 @@ pub fn replay_with_hook(
     let stops = fusion.stop_records();
     let smoothed = fusion.smoothed();
     let mut positions = dead_reckoned.clone();
-    crate::path::join(&mut positions, &smoothed, &stops, &good_fix_ns, None);
+    crate::path::join(
+        &mut positions,
+        &smoothed,
+        &stops,
+        &good_fix_ns,
+        fusion.network_fixes(),
+        None,
+    );
     Ok(Replay {
         smoothed,
         gnss: fusion.navigator().stats.clone(),

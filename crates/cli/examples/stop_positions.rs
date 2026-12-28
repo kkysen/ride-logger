@@ -42,6 +42,7 @@ fn main() -> anyhow::Result<()> {
             &r.smoothed,
             &r.stops,
             &r.good_fix_ns,
+            &[],
             None,
         );
         let (mut dr, mut joined, mut loo, mut loo_dr) =
@@ -63,6 +64,7 @@ fn main() -> anyhow::Result<()> {
                 &r.smoothed,
                 &r.stops,
                 &r.good_fix_ns,
+                &[],
                 Some(k),
             );
             let o = at(&left_out, s.stopped_ns).unwrap();

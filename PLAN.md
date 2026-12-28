@@ -2212,10 +2212,12 @@ Wrong data first (72 to 75), then the screens (76 to 79).
       So once a fix is at 18 mph or more well off the track, what follows isn't the subway, until 2:30 without a fix that fast, or 2 km by the track.
     - On all 79 rides, only false time in the subway is gone (303 of 109673 s: the car, the M60, and Amtrak),
       and the names of stations that buses and the car stopped near.
-74. No path from Penn: "amtrak ride through NRTs doesn't show the path from penn on the map, even though I started recording at Penn.
+74. Done, not on the phone: no path from Penn: "amtrak ride through NRTs doesn't show the path from penn on the map, even though I started recording at Penn.
     Penn doesn't have gps, but it has cell service, and the tracks don't go anywhere else".
-    - Thu Dec 24, 1:37 or 1:42 pm (the trip is two rides, item 67): check which one started at Penn.
-    - To do: start the path at Penn from the cell and network location, and follow the tracks through the North River Tunnels to the first GPS fix.
+    - Thu Dec 24, 1:37 pm started there, and its first GPS fix came 5:11 later, in New Jersey, where the path began.
+      Now it starts where Android's own location stays at first (good to 40 m at Penn), and follows the track from there:
+      within 5 m of it through the tunnel. It needs the map's squares, which the app now downloads for a past ride too (item 75).
+    - 16 other rides have a path from their start now too.
 75. "SEPTA L stops aren't labeled on the graph" (Sat Dec 26, 1:43 pm).
     - The replay since item 65 names its stations (item 66), so first check whether the app shows a past ride's old results, or the graph drops the names.
 76. The graph:

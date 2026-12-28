@@ -1022,6 +1022,8 @@ pub struct Fusion {
     clock_offset_ns: Option<i64>,
     /// When the subway detector switched, and to what.
     subway_changes: Vec<(i64, bool)>,
+    /// See [`Self::network_fixes`].
+    network_fixes: Vec<crate::path::NetworkFix>,
     /// Whether the smoothed speeds are held to the track between stations (see [`crate::track::hold_to_track`]).
     track_hold: bool,
     /// For scoring only: no smoothing of the window as inputs arrive (see [`Fusion::set_live_smoothing`]).
@@ -1159,6 +1161,7 @@ impl Fusion {
             trips: trips::Trips::default(),
             clock_offset_ns: None,
             subway_changes: Vec::new(),
+            network_fixes: Vec::new(),
             track_hold: true,
             no_live_smoothing: false,
             cell: None,
@@ -2795,6 +2798,7 @@ impl Fusion {
             return;
         }
         if let Pending::NetworkFix(lat, lon, accuracy) = input {
+            self.network_fixes.push((t_ns, (lat, lon), accuracy));
             if accuracy <= NETWORK_FIX_M {
                 self.context.subway.on_place((lat, lon));
             }
@@ -4241,6 +4245,7 @@ impl Fusion {
             &self.smoothed(),
             &self.stop_records(),
             &self.good_fix_ns(),
+            self.network_fixes(),
             None,
         );
         positions
@@ -4252,6 +4257,11 @@ impl Fusion {
         let mut inputs = self.position_inputs.clone();
         inputs.sort_by_key(|(t, _)| *t);
         smooth(&inputs)
+    }
+
+    /// Android's own location through the ride (see [`Self::on_network_fix`]).
+    pub fn network_fixes(&self) -> &[crate::path::NetworkFix] {
+        &self.network_fixes
     }
 
     /// The times of the phone's fixes within [`GAP_FIX_M`]: where the path is GNSS's own.

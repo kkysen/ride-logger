@@ -34,6 +34,7 @@ pub fn run(dir: &str, r: &Replay, out: &mut String) -> anyhow::Result<()> {
             &r.smoothed,
             &r.stops,
             &r.good_fix_ns,
+            &[],
             None,
         );
         let (mut dr, mut joined, mut loo, mut loo_dr) =
@@ -55,6 +56,7 @@ pub fn run(dir: &str, r: &Replay, out: &mut String) -> anyhow::Result<()> {
                 &r.smoothed,
                 &r.stops,
                 &r.good_fix_ns,
+                &[],
                 Some(k),
             );
             let o = at(&left_out, s.stopped_ns).unwrap();
