@@ -2194,6 +2194,53 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
     - Tools: `data/work/rail/final.sh` and `tapcheck.py`, with the outputs from before in `data/work/rail/shown/*-old.txt`: keep those.
       The `*-final.txt` there are from the variant that was dropped (835 stops), so run it again first.
 
+Items 72 to 79 are the rider's notes from trying 0.1.30's graph and map on past rides (2026-12-28). None is looked into yet.
+Wrong data first (72 to 75), then the screens (76 to 79).
+
+72. The path underground: "once underground, the map shows the path going wild, not following the track".
+    - To do: find which rides, and whether the path itself is wrong or only how the map draws it.
+      The rider didn't name one: go through the underground ones, and the SEPTA L's (item 66).
+73. A car ride labeled as the subway: "the car ride Nov 28 at night is labeled as subway, but it's incredibly different when I look at its data".
+    - Probably Sat Nov 28, 11:50 pm (`20261128-235032`), the only recording that night: check.
+    - To do: find what made it the subway, and what in its data tells a car from a train, then check that on every ride.
+74. No path from Penn: "amtrak ride through NRTs doesn't show the path from penn on the map, even though I started recording at Penn.
+    Penn doesn't have gps, but it has cell service, and the tracks don't go anywhere else".
+    - Thu Dec 24, 1:37 or 1:42 pm (the trip is two rides, item 67): check which one started at Penn.
+    - To do: start the path at Penn from the cell and network location, and follow the tracks through the North River Tunnels to the first GPS fix.
+75. "SEPTA L stops aren't labeled on the graph" (Sat Dec 26, 1:43 pm).
+    - The replay since item 65 names its stations (item 66), so first check whether the app shows a past ride's old results, or the graph drops the names.
+76. The graph:
+    - "I see stops, but only if I zoom in really far. should probably stack then on top of the stop time so you can see them sooner":
+      the station's name above the stop's time, instead of the two on one line.
+    - "differentiating between door and dwell times is gone now (and time to open door and time to move after closing door)":
+      bring back all four: stopping to doors opening, doors open, doors closed to moving, and the whole dwell.
+    - "when you label the trains in the graph at the top, that's great, but use their current bullets/logos/etc".
+    - "what's the grayed out button next to "All" in the graph, all the way on the right?" It's Reset, for the zoom and pan.
+      Label it, or show it only when it does something, without the other buttons moving.
+77. The map:
+    - "only blue for the speed on the map is bad, it's really hard to read": more than one hue, readable over the map, its tracks, and the line colors, light and dark.
+    - "tapping on the map on the line is good and shows you there. but dragging should also work once you've tapped on it":
+      dragging from the selected point moves it along the path; dragging elsewhere still moves the map.
+    - "where reasonable, when I drag the line on the graph between stops, it should interpolate the position on the graph along the actual track
+      and show me roughly where it is. this should be easy within cities":
+      the graph's selected time as a place on the track, between the stops or fixes around it, marked as an estimate.
+    - "make it clear what direction the map is going on the path".
+78. A ride's page:
+    - "once I open the graph/map, I can't see what date it was on anymore and start and end time": show them.
+    - "not sure why the speed and accel at the end of the ride is so important as to display it at the bottom, esp. vs many other more important stats":
+      show the stats there instead, and a point's speed and acceleration only once it's selected.
+    - "graph and map don't seem to highlight useful summary stats, like max speed, avg speed, avg speed while moving, time spend still, stops, etc.
+      anything else you can think of too. initial full accel, max sustained braking".
+    - Claude's ideas for more, not the rider's: distance, total time, and time underground;
+      each leg's top speed, average speed, and time, and the fastest leg;
+      average and longest dwell, split as in item 76; time from 0 to 30 mph; how late the train was and the time it gained or lost, with a live feed;
+      and a tap on a stat going to that moment.
+    - Computed in Rust, once for live and past rides. Peaks only from speeds good enough to trust: say so where they aren't, as underground.
+79. Past rides:
+    - "past rides should be scrollable to start with, idk why I have to click another button to do so, as that achieves little":
+      the list scrolls from the first screen, without opening another page.
+    - "back arrow from opening a ride to past rides doesn't keep me at the right scroll position".
+
 ## Future: flights
 - Same logger, in airplane mode: GNSS is receive-only and usually keeps working; needs a window seat, expect weak signal and gaps.
   Airliner speed/altitude are within consumer GNSS limits (~1900 km/h, 18 km).
