@@ -4,6 +4,7 @@
 //! New York's come first and stay as they are: a square's station by one of theirs isn't added,
 //! so rides there read the same with its squares loaded as without.
 
+use std::collections::HashMap;
 use std::sync::{OnceLock, RwLock};
 
 use ride_rail::{Kind, Region};
@@ -23,10 +24,81 @@ pub(crate) struct World {
     pub shapes: Vec<Shape>,
     /// [`Self::shapes`] by place, with each line's name.
     pub grid: OnceLock<(TrackGrid, Vec<String>)>,
+    /// The squares' track, but not yards and sidings.
+    pub rail: RailGrid,
     pub complex_lines: Kept<String>,
     pub same_spot_lines: Kept<String>,
     pub stop_ids: Kept<&'static str>,
     pub own_stop_ids: Kept<&'static str>,
+}
+
+/// A point of the squares' track, for finding what's near a place (see [`rail_near`]).
+pub(crate) struct RailPoint {
+    at: (f64, f64),
+    train: bool,
+    open: bool,
+    max_speed_mps: Option<f64>,
+}
+
+/// By cell of [`RAIL_CELL_DEG`].
+pub(crate) type RailGrid = HashMap<(i32, i32), Vec<RailPoint>>;
+
+const RAIL_CELL_DEG: f64 = 1e-3;
+/// Track points are at most this far apart (m).
+const RAIL_STEP_M: f64 = 10.0;
+
+fn rail_cell(at: (f64, f64)) -> (i32, i32) {
+    let cell = |deg: f64| (deg / RAIL_CELL_DEG).floor() as i32;
+    (cell(at.0), cell(at.1))
+}
+
+/// How far (m) the nearest open track of the squares is from a place, if within about 100 m:
+/// a railroad's, and any other's (a subway, a tram).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct RailNear {
+    pub train_m: Option<f64>,
+    pub other_m: Option<f64>,
+}
+
+pub(crate) fn rail_near(at: (f64, f64)) -> RailNear {
+    let rail = &world().rail;
+    let mut near = RailNear::default();
+    if rail.is_empty() {
+        return near;
+    }
+    let (ca, co) = rail_cell(at);
+    for cell in (-1..=1).flat_map(|a| (-1..=1).map(move |o| (ca + a, co + o))) {
+        for p in rail.get(&cell).into_iter().flatten().filter(|p| p.open) {
+            let best = if p.train {
+                &mut near.train_m
+            } else {
+                &mut near.other_m
+            };
+            let d = meters(at, p.at);
+            *best = Some(best.map_or(d, |b| b.min(d)));
+        }
+    }
+    near
+}
+
+/// How far around the last place known (degrees) [`max_speed_near`] looks: about 5 km, past a tunnel's far end.
+const LIMIT_WITHIN_DEG: f64 = 0.045;
+
+/// The highest speed limit (m/s) of the squares' track around a place, a railroad's or any other's.
+pub(crate) fn max_speed_near(at: (f64, f64), train: bool) -> Option<f64> {
+    let rail = &world().rail;
+    if rail.is_empty() {
+        return None;
+    }
+    let (ca, co) = rail_cell(at);
+    let n = (LIMIT_WITHIN_DEG / RAIL_CELL_DEG) as i32;
+    (-n..=n)
+        .flat_map(|a| (-n..=n).map(move |o| (ca + a, co + o)))
+        .filter_map(|cell| rail.get(&cell))
+        .flatten()
+        .filter(|p| p.train == train)
+        .filter_map(|p| p.max_speed_mps)
+        .reduce(f64::max)
 }
 
 static WORLD: RwLock<Option<&'static World>> = RwLock::new(None);
@@ -111,6 +183,28 @@ fn add(world: &mut World, region: &Region) {
             .iter()
             .any(|n| meters(at, (n.lat, n.lon)) <= stations::COMPLEX_M)
     };
+    for t in region.tracks.iter().filter(|t| !t.service) {
+        for w in t.points.windows(2) {
+            let n = (meters(w[0], w[1]) / RAIL_STEP_M).ceil().max(1.0) as usize;
+            for i in 0..n {
+                let f = i as f64 / n as f64;
+                let at = (
+                    w[0].0 + (w[1].0 - w[0].0) * f,
+                    w[0].1 + (w[1].1 - w[0].1) * f,
+                );
+                world
+                    .rail
+                    .entry(rail_cell(at))
+                    .or_default()
+                    .push(RailPoint {
+                        at,
+                        train: t.kind == Kind::Train,
+                        open: !t.underground,
+                        max_speed_mps: t.max_speed,
+                    });
+            }
+        }
+    }
     for s in &region.shapes {
         let line = &region.lines[s.line];
         // New York's subway has its own.

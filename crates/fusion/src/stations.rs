@@ -229,6 +229,17 @@ pub fn nearest(lat: f64, lon: f64) -> Option<(&'static Station, f64)> {
         .min_by(|a, b| a.1.total_cmp(&b.1))
 }
 
+/// How far (m) from its stations New York's subway can be, for what's only true of its trains (see [`in_new_york`]).
+const NEW_YORK_M: f64 = 5_000.0;
+
+/// Whether a place is around New York's subway: elsewhere, its car types and speed limit don't apply.
+pub fn in_new_york(at: (f64, f64)) -> bool {
+    all()
+        .iter()
+        .take_while(|s| !s.mapped)
+        .any(|s| meters(at, (s.lat, s.lon)) <= NEW_YORK_M)
+}
+
 /// The part of `station`'s complex the rider's `lines` stop at: itself if it serves one of them (or `lines` is empty),
 /// else the nearest station within [`COMPLEX_M`] that does (59 St-Columbus Circle's 1 platforms for a rider on the 1,
 /// not its A/B/C/D ones), else itself.

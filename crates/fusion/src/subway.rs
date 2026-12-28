@@ -13,6 +13,10 @@
 //! trains' magnetic field: the traction current swings |B| by over [`MAG_BURST_UT`] (std over 10 s) within every
 //! 90 s on every subway ride so far, and never did on the bus in the tunnel (at most 7.3 uT).
 
+use crate::live_speed::SUBWAY_MAX_SPEED_MPS;
+use crate::stations::{in_new_york, meters};
+use crate::world::{max_speed_near, rail_near};
+
 /// The subway's Wi-Fi (Boldyn, formerly Transit Wireless, and the MTA's own), by exact SSID or prefix.
 /// Not `BoldynPasspoint`: despite the name it's outdoors, up to -31 dBm on the street and never seen on a train.
 const SUBWAY_SSIDS: &[&str] = &["BoldynWiFi", "PasspointBoldyn", "NYCTA", "FINDSystem"];
@@ -37,6 +41,10 @@ const ON_TRACK_M: f64 = 25.0;
 const ON_TRACK_MPS: f64 = 5.0;
 /// A good fix while moving this far (m) from open track isn't a train on it, whose fixes can be this far off.
 const OFF_TRACK_M: f64 = 60.0;
+/// A place this far (m) from the last one is worth another look at where that is.
+const PLACE_MOVED_M: f64 = 500.0;
+/// How far over a mapped speed limit a train may go, as limits are rounded and some are missing or old.
+const OVER_LIMIT: f64 = 1.1;
 const ON_TRACK_HOLD_NS: i64 = 30_000_000_000;
 /// Or this long while the good fixes since stay within [`OFF_TRACK_M`] of it: a train standing in a station.
 /// It was out of the subway at each station of the 5 from 10:26 to 10:45 pm, so its stops weren't counted
@@ -115,7 +123,17 @@ pub struct SubwayDetector {
     /// The current magnetometer window: its start, and the count, sum, and sum of squares of |B| (uT).
     mag_window: Option<(i64, f64, f64, f64)>,
     last_mag_burst_ns: Option<i64>,
+    /// The last place known, from GNSS or Android's own location.
+    place: Option<(f64, f64)>,
+    /// Whether it's outside New York.
+    away: bool,
+    /// Riding a railroad's train, by the squares' track: since a good fix on it with no subway's or tram's by,
+    /// until one while moving well off it.
+    on_train: bool,
 }
+
+/// Another's track this close (m) leaves it open whose the train is on: Amtrak's and PATH's run side by side at Newark.
+const BESIDE_M: f64 = 60.0;
 
 impl SubwayDetector {
     /// A Wi-Fi scan's networks, at the time it was recorded.
@@ -140,7 +158,22 @@ impl SubwayDetector {
     ) {
         if accuracy_m.is_some_and(|a| a < GOOD_FIX_ACCURACY_M) {
             self.last_good_fix_ns = Some(t_ns);
-            let off_track = open_track_m(lat, lon).is_none_or(|d| d > OFF_TRACK_M);
+            self.on_place((lat, lon));
+            let rail = rail_near((lat, lon));
+            // New York's own track where it has some, and elsewhere the map's.
+            let track_m = open_track_m(lat, lon).or(rail.other_m.filter(|_| self.away));
+            if speed_mps.is_some_and(|v| v >= ON_TRACK_MPS) {
+                let by = |d: Option<f64>, m: f64| d.is_some_and(|d| d <= m);
+                if by(rail.train_m, ON_TRACK_M)
+                    && !by(rail.other_m, BESIDE_M)
+                    && !by(track_m, BESIDE_M)
+                {
+                    self.on_train = true;
+                } else if !by(rail.train_m, OFF_TRACK_M) {
+                    self.on_train = false;
+                }
+            }
+            let off_track = track_m.is_none_or(|d| d > OFF_TRACK_M);
             if speed_mps.is_some_and(|v| v >= MOVING_MPS) {
                 self.last_moving_fix_ns = Some(t_ns);
                 self.on_street = off_track;
@@ -148,11 +181,47 @@ impl SubwayDetector {
             self.by_track &= !off_track;
             if speed_mps.is_some_and(|v| v >= ON_TRACK_MPS)
                 && accuracy_m.is_some_and(|a| a <= ON_TRACK_M)
-                && open_track_m(lat, lon).is_some_and(|d| d <= ON_TRACK_M)
+                && track_m.is_some_and(|d| d <= ON_TRACK_M)
             {
                 self.last_on_track_ns = Some(t_ns);
                 self.by_track = true;
             }
+        }
+    }
+
+    /// Where Android places the phone, with no GNSS too.
+    pub fn on_place(&mut self, at: (f64, f64)) {
+        // Whether it's New York takes a look at every station there, and rarely changes.
+        if self.place.is_none_or(|p| meters(p, at) > PLACE_MOVED_M) {
+            self.away = !in_new_york(at);
+            self.place = Some(at);
+        }
+    }
+
+    pub fn on_train(&self) -> bool {
+        self.on_train
+    }
+
+    /// Whether the last place known is outside New York (so not with none known).
+    pub fn away(&self) -> bool {
+        self.away
+    }
+
+    /// The fastest the train can go (m/s): in New York the subway's limit, and none on a railroad's train there
+    /// or with no map; elsewhere the map's, but at least that.
+    pub fn limit_mps(&self, in_subway: bool) -> Option<f64> {
+        let mapped = |train| {
+            self.place
+                .filter(|_| self.away || train)
+                .and_then(|at| max_speed_near(at, train))
+                .map(|v| v * OVER_LIMIT)
+        };
+        if self.on_train {
+            mapped(true).map(|v| v.max(SUBWAY_MAX_SPEED_MPS))
+        } else {
+            in_subway.then(|| {
+                mapped(false).map_or(SUBWAY_MAX_SPEED_MPS, |v| v.max(SUBWAY_MAX_SPEED_MPS))
+            })
         }
     }
 
@@ -181,6 +250,9 @@ impl SubwayDetector {
     }
 
     pub fn in_subway(&self, t_ns: i64) -> bool {
+        if self.on_train {
+            return false;
+        }
         let recent = |last: Option<i64>, hold: i64| last.is_some_and(|l| t_ns - l <= hold);
         let wifi = recent(self.last_subway_wifi_ns, SUBWAY_WIFI_HOLD_NS)
             && !self

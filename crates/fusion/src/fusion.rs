@@ -29,7 +29,7 @@ use crate::car_beacons::{self, CarReading, CarTracker};
 use crate::doors::ChimeCars;
 use crate::doors::{DoorCycle, DoorDetector};
 use crate::heard::Heard;
-use crate::live_speed::{Estimate, LiveSpeedEstimator, Passed, SUBWAY_MAX_SPEED_MPS, Settling};
+use crate::live_speed::{Estimate, LiveSpeedEstimator, Passed, Settling};
 use crate::position::{PositionEstimate, PositionInput, smooth};
 use crate::satellites::Satellites;
 use crate::stations::{self, CarType, Station};
@@ -516,12 +516,27 @@ impl Pending {
     }
 }
 
+/// A fix at least this fast (m/s), this near in time (s), is a train not at a stop (see [`Fusion::fast_by_gnss`]).
+const FAST_MPS: f64 = 5.0;
+const FAST_NEAR_S: f64 = 1.5;
+
+/// See [`Fusion::stop_by_gnss`]: standing is under this speed (m/s), for this long (s), and leaving over this (m/s),
+/// within this (m) of the station, a railroad's or a tram's: a long train's rider can be far from its middle.
+const STAND_MPS: f64 = 0.7;
+const STAND_LEFT_MPS: f64 = 2.0;
+const STAND_S: f64 = 5.0;
+const TRAIN_STATION_M: f64 = 400.0;
+const TRAM_STATION_M: f64 = 100.0;
+
 /// What sets the speed's upper bound: the vehicle's top speed if known, else the subway's while in it.
 #[derive(Clone, Debug, Default)]
 struct Context {
     subway: SubwayDetector,
     satellites: Satellites,
     in_subway: bool,
+    on_train: bool,
+    /// The bound last set, by the two above.
+    limit: Option<f64>,
     /// See [`Fusion::set_max_speed`].
     base_max_speed_mps: Option<f64>,
 }
@@ -542,7 +557,7 @@ impl Context {
 
     fn limit_for(&self, in_subway: bool) -> Option<f64> {
         self.base_max_speed_mps
-            .or(in_subway.then_some(SUBWAY_MAX_SPEED_MPS))
+            .or_else(|| self.subway.limit_mps(in_subway))
     }
 }
 
@@ -572,10 +587,13 @@ fn step(
         _ => {}
     }
     let in_subway = context.subway.in_subway(t_ns);
-    let bound_before = (in_subway != context.in_subway).then(|| {
-        let before = context.max_speed_mps();
+    let changed = in_subway != context.in_subway || context.subway.on_train() != context.on_train;
+    let bound_before = changed.then(|| {
+        let before = context.limit;
         context.in_subway = in_subway;
-        estimator.set_max_speed(context.max_speed_mps());
+        context.on_train = context.subway.on_train();
+        context.limit = context.max_speed_mps();
+        estimator.set_max_speed(context.limit);
         before
     });
     (
@@ -951,6 +969,10 @@ pub struct Fusion {
     stop_detector: StopDetector,
     train_stops: Vec<(train_stops::Stop, Option<&'static Station>, bool)>,
     departures: Vec<i64>,
+    /// When GNSS had the train going fast (see [`Self::fast_by_gnss`]).
+    fast_fixes: Vec<i64>,
+    /// Since when GNSS has had it standing, and whether that's been found a stop (see [`Self::stop_by_gnss`]).
+    gnss_stand: Option<(i64, bool)>,
     /// Weaker starts ([`train_stops::Event::Started`]), only for ending a likely stop.
     starts: Vec<i64>,
     /// Every lurch the stop detector scored ([`train_stops::Event::Likely`]), kept or not, in time order:
@@ -1101,6 +1123,8 @@ impl Fusion {
             stop_detector: StopDetector::new(),
             train_stops: Vec::new(),
             departures: Vec::new(),
+            fast_fixes: Vec::new(),
+            gnss_stand: None,
             starts: Vec::new(),
             lurches: Vec::new(),
             eased_ns: None,
@@ -1152,7 +1176,8 @@ impl Fusion {
     /// without one, the subway's top speed applies while in the subway.
     pub fn set_max_speed(&mut self, max_speed_mps: Option<f64>) {
         self.context.base_max_speed_mps = max_speed_mps;
-        self.estimator.set_max_speed(self.context.max_speed_mps());
+        self.context.limit = self.context.max_speed_mps();
+        self.estimator.set_max_speed(self.context.limit);
     }
 
     /// For scoring only: leave the smoothed speeds unheld to the track (see [`crate::track::hold_to_track`]).
@@ -1589,6 +1614,9 @@ impl Fusion {
         self.station_history[i..]
             .iter()
             .take_while(|&&(first, ..)| first <= to)
+            // Elsewhere the radio can name a station a minute after the train left it (34 St on the SEPTA L,
+            // Sat Dec 26, 1:55 pm), which read as passing it.
+            .filter(|(_, _, station)| !station.mapped)
             .filter_map(|&(first, last, station)| {
                 let (lo, hi) = (first - clear, last + clear);
                 // Lurches are scored in order, so one scored after the window means none is still to come in it:
@@ -1946,11 +1974,13 @@ impl Fusion {
             mode,
             lines: stations::in_order(shown_lines),
             route,
+            // The chimes and models known are New York's.
             car_type: stations::car_type(
                 cars.map(|c| c == ChimeCars::Ntt),
                 aboard && car.is_some(),
                 &lines,
-            ),
+            )
+            .filter(|_| !self.context.subway.away()),
             station,
             at_station: stopped_at.is_some(),
             cars,
@@ -2765,6 +2795,9 @@ impl Fusion {
             return;
         }
         if let Pending::NetworkFix(lat, lon, accuracy) = input {
+            if accuracy <= NETWORK_FIX_M {
+                self.context.subway.on_place((lat, lon));
+            }
             self.network_station = stations::nearest(lat, lon)
                 .filter(|&(_, d)| accuracy <= NETWORK_FIX_M && d <= NETWORK_STATION_M.max(accuracy))
                 .map(|(s, _)| (t_ns, s))
@@ -2836,7 +2869,16 @@ impl Fusion {
         if let Some(before) = bound_before {
             self.buffer(t_ns, Input::MaxSpeedBefore(Box::new(before)));
             self.subway_changes.push((t_ns, self.context.in_subway));
-            self.strapdown.set_max_speed(self.context.max_speed_mps());
+            self.strapdown.set_max_speed(self.context.limit);
+        }
+        if let Pending::Fix(f) = &input
+            && f.coasted_s.is_none()
+            && f.speed.is_some_and(|v| v > FAST_MPS)
+        {
+            self.fast_fixes.push(t_ns);
+        }
+        if let Pending::Fix(f) = &input {
+            self.stop_by_gnss(t_ns, f);
         }
         self.feed_strapdown(t_ns, &input);
         self.track_stay(t_ns, &input);
@@ -2894,6 +2936,8 @@ impl Fusion {
         };
         for event in stop_events {
             match event {
+                train_stops::Event::Stopped(stop) if self.fast_by_gnss(stop.t_ns) => {}
+                train_stops::Event::Likely(stop) if self.fast_by_gnss(stop.t_ns) => {}
                 train_stops::Event::Stopped(stop) => {
                     // Found [`train_stops::SEP_S`] late: it ends the leg only if it came after the leg began.
                     if self.leg_since_ns.is_some_and(|l| stop.t_ns > l) {
@@ -3685,6 +3729,74 @@ impl Fusion {
             self.likely_stop = Some(stop);
             self.anchor_at_stop(&stop);
         }
+    }
+
+    /// A train standing at a station by GNSS, outside New York: a railroad's brakes too gently for its stop to be felt.
+    /// Found once it has stood for [`STAND_S`], and left once it moves at [`STAND_LEFT_MPS`].
+    fn stop_by_gnss(&mut self, t_ns: i64, fix: &Fix) {
+        let Some(speed) = fix.speed.filter(|_| fix.coasted_s.is_none()) else {
+            return;
+        };
+        if speed >= STAND_LEFT_MPS {
+            // Departures are kept in time order.
+            if self.gnss_stand.take().is_some_and(|(_, found)| found)
+                && self.departures.last().is_none_or(|&d| {
+                    t_ns > d
+                        && !self
+                            .train_stops
+                            .last()
+                            .is_some_and(|(stop, ..)| d > stop.t_ns)
+                })
+            {
+                self.departures.push(t_ns);
+            }
+            return;
+        }
+        if speed > STAND_MPS {
+            return;
+        }
+        let (since, found) = *self.gnss_stand.get_or_insert((t_ns, false));
+        if found
+            || (t_ns - since) as f64 * 1e-9 < STAND_S
+            || !(self.context.on_train || self.context.in_subway)
+            || !self.context.subway.away()
+            || self.walked(since, t_ns)
+        {
+            return;
+        }
+        let within = if self.context.on_train {
+            TRAIN_STATION_M
+        } else {
+            TRAM_STATION_M
+        };
+        let Some((station, _)) = stations::nearest(fix.lat, fix.lon).filter(|&(_, d)| d <= within)
+        else {
+            return;
+        };
+        self.gnss_stand = Some((since, true));
+        let stop = train_stops::Stop {
+            t_ns: since,
+            score: MISSED_STOP_SCORE,
+            braking_since_ns: since,
+            turn_rad_s: 0.0,
+            turn_held_rad_s: 0.0,
+            moving: false,
+        };
+        match self.stop_put_near(since) {
+            // One felt is dated better, but GNSS places it better.
+            Some(k) => self.train_stops[k].1 = Some(station),
+            None => self
+                .train_stops
+                .push((stop, Some(station), self.context.in_subway)),
+        }
+    }
+
+    /// Whether GNSS had the train moving fast at `t_ns`, so nothing felt then is a stop:
+    /// 10 of the 11 stops listed on Amtrak were at up to 123 mph (Thu Dec 24, 1:42 pm).
+    fn fast_by_gnss(&self, t_ns: i64) -> bool {
+        let near = (FAST_NEAR_S * 1e9) as i64;
+        let i = self.fast_fixes.partition_point(|&at| at < t_ns - near);
+        self.fast_fixes.get(i).is_some_and(|&at| at <= t_ns + near)
     }
 
     /// Whether a lurch at `t_ns` comes within [`LIKELY_AFTER_DEPARTURE_S`] after the last departure found.
@@ -5633,6 +5745,7 @@ fn departure_fade(stop: &train_stops::Stop, door_cycles: &[DoorCycle]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::live_speed::SUBWAY_MAX_SPEED_MPS;
 
     fn smoothed_at(second: i64, speed: f64) -> SmoothedSpeed {
         SmoothedSpeed {
