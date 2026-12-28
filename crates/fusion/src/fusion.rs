@@ -537,8 +537,12 @@ impl Context {
     }
 
     fn max_speed_mps(&self) -> Option<f64> {
+        self.limit_for(self.in_subway)
+    }
+
+    fn limit_for(&self, in_subway: bool) -> Option<f64> {
         self.base_max_speed_mps
-            .or(self.in_subway.then_some(SUBWAY_MAX_SPEED_MPS))
+            .or(in_subway.then_some(SUBWAY_MAX_SPEED_MPS))
     }
 }
 
@@ -4864,7 +4868,7 @@ impl Fusion {
             .is_some_and(|&(at, _)| at <= t + GAP_STEP_WINDOW_NS)
     }
 
-    /// Puts the strapdown filter's speeds in `out` where the train was in the subway without GNSS.
+    /// Uses the inertial speed away from GNSS, outside the subway only when confident.
     fn overlay_strapped(&self, out: &mut [SmoothedSpeed]) {
         let kept = self.strapped.borrow();
         let near = (STRAP_GNSS_NEAR_S * 1e9) as i64;
@@ -4889,7 +4893,8 @@ impl Fusion {
                 continue;
             }
             let f = (t - a.t_ns) as f64 / (b.t_ns - a.t_ns).max(1) as f64;
-            s.speed_mps = (a.speed_mps + (b.speed_mps - a.speed_mps) * f).min(SUBWAY_MAX_SPEED_MPS);
+            let limit = self.context.limit_for(in_subway).unwrap_or(f64::MAX);
+            s.speed_mps = (a.speed_mps + (b.speed_mps - a.speed_mps) * f).min(limit);
             s.sigma_mps = a.sigma_mps + (b.sigma_mps - a.sigma_mps) * f;
         }
     }
@@ -5609,6 +5614,40 @@ fn departure_fade(stop: &train_stops::Stop, door_cycles: &[DoorCycle]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn smoothed_at(second: i64, speed: f64) -> SmoothedSpeed {
+        SmoothedSpeed {
+            elapsed_realtime_ns: second * 1_000_000_000,
+            speed_mps: speed,
+            sigma_mps: 1.0,
+            forward_mps: speed,
+            backward_mps: speed,
+            accel_mps2: 0.0,
+        }
+    }
+
+    #[test]
+    fn smoothed_imu_speeds_obey_the_limit_at_the_sample() {
+        let mut fusion = Fusion::new();
+        *fusion.strapped.borrow_mut() = [1, 5]
+            .map(|second| Velocity {
+                t_ns: second * 1_000_000_000,
+                speed_mps: 30.0,
+                sigma_mps: 1.0,
+            })
+            .to_vec();
+        fusion.subway_changes = vec![(3_000_000_000, true), (4_000_000_000, false)];
+        let speeds = |f: &Fusion| {
+            let mut out = [2, 3, 4].map(|t| smoothed_at(t, 0.0));
+            f.overlay_strapped(&mut out);
+            out.map(|s| s.speed_mps)
+        };
+        assert_eq!(speeds(&fusion), [30.0, SUBWAY_MAX_SPEED_MPS, 30.0]);
+        fusion.set_max_speed(Some(27.0));
+        assert_eq!(speeds(&fusion), [27.0; 3]);
+        fusion.set_max_speed(Some(15.0));
+        assert_eq!(speeds(&fusion), [15.0; 3]);
+    }
 
     #[test]
     fn braking_reads_negative_whatever_the_passes_rates() {
