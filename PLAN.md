@@ -2093,6 +2093,52 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
       after it, 12 to 13% longer on both rides timed (28.3 to 32.1 s, 78.3 to 87.8 s).
     - The filter is about 4 times too sure of its speed, so its sigmas aren't to be trusted yet.
     Tools, all scratch in `data/work/i64/`: `both.sh` (scores), `tapscore.py`, `ev2.py`, `stillfit3.py`, `cost.sh`, `gap.sh`.
+65. Rides outside the NYC subway (rider, 2026-12-24 and 26: "add Amtrak support"; "need different speed limits for different lines in different cities").
+    Pulled 2026-12-28, all recorded on 0.1.29: Amtrak train 45 (Thu Dec 24, 1:37 pm, 5 min with audio, then 1:42 pm, 1:25 h without),
+    the SEPTA T1 (Thu Dec 24, 3:13 pm), and the SEPTA L (Sat Dec 26, 1:43 pm, car 1178, the first car).
+    Replayed with the working tree of 2026-12-28 (`eac81a5` and the uncommitted UI and calculation changes) unless it says 0.1.29.
+    - What is NYC's only: the stations, the tracks, the lines, the train feeds, the door chimes and car types, and the 55 mph cap.
+      Outside the city no stop is named. The SEPTA L shows as an R62, and Amtrak as an NTT, then an R62, in the tunnel.
+      Amtrak shows as the subway in the tunnel until 1:41:18 pm, and again around Newark (1:48:56 to 1:50:16 pm, 1:52:36 to 1:54:26 pm).
+      To do: a region or railway for each ride, found from where it is, that picks all of these; no NYC car type or line outside NYC.
+    - Speed limits per line. With GNSS, Amtrak's speed is right, up to 125 mph; there the cap doesn't bind.
+      In the North River tunnel, with no GNSS, it does: the replayed speed sits at 55 mph for almost 2:00, then jumps to 86 mph
+      when the status changes from subway to vehicle, and it is 60 mph where GNSS comes back.
+      That is 6.3 km by the first fix, 4.9 km in a straight line from Penn Station (if it started there), so far too long.
+      The 86 mph is from the uncommitted change that takes the subway's cap off other rides; the drift under it is older.
+      The live speed (replayed) did better there: 45 to 52 mph over the last minute before GNSS.
+      The SEPTA L's limit is 55 mph (a SEPTA instructor, in the Inquirer, 2024-01-11), so its cap is the same as NYC's by chance;
+      this ride's smoothed speed tops out at 41 mph.
+    - Amtrak's stops: Newark is found, but not Trenton (tapped 2:26:37 pm) or Philadelphia (3:06:16 pm), with GNSS at 0 at Trenton.
+      Of the 11 stops listed, 10 are false: 9 at 64 to 123 mph, and 1 at 28 mph.
+      A stop should never be listed while fresh GNSS says the train is moving that fast.
+    - The SEPTA T1: 2 of 4 tapped stops found, and live the second lasts 2:05, over the ride to the next.
+      Live, the status changes between vehicle, subway, and unknown 9 times in 5 min.
+    - Data to look into: SEPTA's GTFS (`https://github.com/septadev/GTFS`) and Amtrak's (`https://content.amtrak.com/content/gtfs/GTFS.zip`).
+      Not downloaded or checked yet. Whether SEPTA has a real-time feed for the L is unknown, and no official one for Amtrak was found.
+    - A ride starting outside NYC with no position yet polls all of the MTA's feeds once (9 responses on both SEPTA rides); small, but useless.
+66. The SEPTA L (Sat Dec 26, 1:43 pm), the first ride there to check the speed underground (item 64) on.
+    - "resumed from stopped speed at 45 mph" (at 1:53:59 pm). In 0.1.29, the speed reads 0 for the first seconds after leaving 40 St (tapped 1:53:33 pm), then 44 mph at once, and soon 55.
+      Fixed since, not on the phone: now 3, 7, 11, 15, and 18 mph, 2 s apart. 0.1.29 also reads 0 for the whole leg from 34 St to 30 St.
+    - Stops: 7 of the 8 tapped are found, all within 3 s. 5 St (2:02:54 pm), the last, isn't, and there are 2 false ones, at 17 and 32 mph.
+      The stations are from the order of the taps and "skipped 11 St", as the app names none.
+    - Left: the live speed still drifts before a stop is known. At the "train stopped" taps it read 51 mph at 30 St, 42 mph at 8 St, and 13 mph at 5 St,
+      and at 5 St it rose to 28 mph while the train stood there.
+    - "I've been getting door opening a little late. on SEPTA L it seems basically simultaneous with train stopping" (2:00:05 pm)
+      and "sometimes a slight door opening delay but very little" (2:03:19 pm): so the "doors open" taps here are late, by a median 1.2 s after "train stopped".
+      Don't fit door times to them; on this line an opening can be taken at the stop itself.
+    - The doors: of 8 openings, none was heard. Of the 2 door cycles listed, one is before boarding and one is 0:55 long, while riding. The chimes are learned from NYC's trains.
+67. Turning audio on and off during a recording (rider, Thu Dec 24, 1:42 pm: "we should be able to turn audio on and off in the middle of a recording").
+    The rider had to stop and start again to change it, so the Amtrak trip is two rides, with no audio in the second.
+    Audio is only decided when a recording starts (`RecorderService.kt`), as is the service's microphone type.
+    Needs the audio stream to allow gaps, and Android to let the type be added while recording, which it does only with the app open; check both.
+68. Switches (rider, Thu Dec 24, 1:42 pm, at 2:15:17 pm: "could you feel the jerk as we went over a switch at about 40 mph to switch tracks?"). Yes.
+    At 2:14:01 pm, 1:16 before the note, at 42 mph, at 40.3761, -74.5479: the hardest jolt of the 1:45 at that speed,
+    2.1 to 2.4 m/s² level and 2.8 up and down, averaged over 0.1 s.
+    The GPS fixes move 4 to 5 m to the side of the line they were on within the next 5 to 10 s, and stay there: one track over.
+    Jolts alone don't tell a switch: there are harder ones within 3 min (2:11:04, 2:15:26, and 2:15:55 pm), not looked into.
+    To do: find switches from both together, and use them underground against the tracks' map, where a switch also says which track the train is on.
+    Tools for items 65 to 68, scratch in `data/work/rides-20261228/`: `trace.py`, `switch.py`, `track.py`, and `smoothdump.rs`.
 
 ## Future: flights
 - Same logger, in airplane mode: GNSS is receive-only and usually keeps working; needs a window seat, expect weak signal and gaps.
