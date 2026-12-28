@@ -2178,7 +2178,7 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
       Not checked yet: whether Amtrak has live times that can be used (no official feed was found, item 65), and SEPTA's for the L and T.
       Without live times, the timetable (GTFS) shifted by the delay at the last stop found could do.
     - Both are evidence to weigh, not stops by themselves: trains run late, skip stops, and wait outside stations.
-71. **High priority, before item 70:** check that listing fewer stops on the NYC rides isn't a regression
+71. Done, not on the phone (`dd4862e`, `eac098d`): check that listing fewer stops on the NYC rides isn't a regression
     (rider, 2026-12-28: "make sure this isn't a regression, but not rn").
     Since `5dae609`, no stop is listed while GNSS has the train moving fast: 836 stops instead of 895 on 75 NYC rides,
     and 487 of the 518 tapped ones found instead of 488 (item 65).
@@ -2190,7 +2190,9 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
       the Junction Blvd arrival is 22 s late (door audio is 3 s after the old arrival),
       and an extra Broadway stop 221 m away looks false.
       The train or bus was moving at the other 60 times, though four nearby bus dwells are still uncertain.
-      No detector changes yet, so the three problems above still need fixing and a recheck.
+    - All three are fixed. Doors heard at speed, and the phone lying still on smooth track, were taken for the train standing;
+      now neither counts while GNSS is sure the train moves. A stop missed after a leg over 5 min is found if GNSS had the rider riding.
+    - 488 of the 518 tapped stops are found, as before `5dae609`, with 821 listed. The four bus dwells weren't settled.
     - Tools: `data/work/rail/final.sh` and `tapcheck.py`, with the outputs from before in `data/work/rail/shown/*-old.txt`: keep those.
       The `*-final.txt` there are from the variant that was dropped (835 stops), so run it again first.
 
@@ -2264,9 +2266,14 @@ Items 72 to 79 are the rider's notes from trying 0.1.30's graph and map on past 
     - "past rides should be scrollable to start with, idk why I have to click another button to do so, as that achieves little":
       the list scrolls from the first screen, without opening another page.
     - "back arrow from opening a ride to past rides doesn't keep me at the right scroll position".
-80. The smoothed speed jumps where a stop starts or ends: by up to 25 m/s in a second, on about 20 of 79 rides, mostly the car and buses, and 9 subway ones.
-    Such as 17.4 to 0.7 m/s in a second at Fri Nov 20, 4:40 pm. Found while making the stats (item 78), which leave such jumps out. Not looked into.
-    Tool: `PEAKS=1 target/release/examples/ridestats <session>` prints the speeds around them (as it was before the stats left them out).
+80. Done, not on the phone (`dd4862e`): the smoothed speed jumped where a stop starts or ends, by up to 25 m/s in a second.
+    - Those were the false stands of item 71, held at 0 at speed. Jumps over 2.5 m/s in a second went from 244 to 115 on all 88 rides,
+      and seconds off from a sure GNSS speed from 957 to 425. None over 6 m/s is left within 30 s of a stop.
+    - Most of the rest are 2.5 to 5 m/s, on foot or in a car, and on Sat Nov 28, 11:50 pm most are real braking and starting that GNSS shows too.
+    - Tools: `ridejumps` and `jumpwhy` in `crates/cli/examples/` (uncommitted), with the outputs in `data/work/i80/`.
+81. The speed jumps where one estimate takes over from another without GNSS: 4 large ones on the 88 rides.
+    31.5 to 1.7 m/s (Mon Oct 26, 11:10 am), 24.6 to 38.2 (Thu Dec 24, 1:37 pm, on Amtrak), 11.8 to 3.9 (Fri Oct 23, 1:12 am),
+    and 12.5 to 19.0 as GNSS ends (Sun Dec 20, 3:07 am). Likely where `overlay_strapped` starts or stops being used, not checked.
 
 ## Future: flights
 - Same logger, in airplane mode: GNSS is receive-only and usually keeps working; needs a window seat, expect weak signal and gaps.
