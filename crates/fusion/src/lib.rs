@@ -7,6 +7,7 @@ pub mod fusion;
 pub mod gtfs_rt;
 pub mod heard;
 pub mod live_speed;
+pub mod path;
 pub mod position;
 pub mod replay;
 pub mod satellites;

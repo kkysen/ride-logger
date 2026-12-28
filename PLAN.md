@@ -2197,9 +2197,14 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
 Items 72 to 79 are the rider's notes from trying 0.1.30's graph and map on past rides (2026-12-28). None is looked into yet.
 Wrong data first (72 to 75), then the screens (76 to 79).
 
-72. The path underground: "once underground, the map shows the path going wild, not following the track".
-    - To do: find which rides, and whether the path itself is wrong or only how the map draws it.
-      The rider didn't name one: go through the underground ones, and the SEPTA L's (item 66).
+72. Done, not on the phone: the path underground: "once underground, the map shows the path going wild, not following the track".
+    - The path itself was wrong, on most rides: over 60 m from any track for 5058 of 70977 s in the subway without GNSS, with 974 jumps.
+      It followed the track only between two stops whose stations were known, and was dead reckoned everywhere else.
+    - Now every stretch without GNSS goes along the track between the places known around it (`crates/fusion/src/path.rs`),
+      over two lines if a change of trains was missed, or in a straight line where no track joins them: 256 s off the track, and 78 jumps over 40 m/s.
+    - The filter also rejected good fixes when its direction was off: 126 accurate ones over 50 m from the path, and now 6.
+    - The path still depends on the stations being right. A stop left out in turn is a median 12 to 531 m off on four rides, the same as before.
+    - Tools: `data/work/i72/run.sh <name>`, then `score.py <name>` and `fixes.py <name>`.
 73. A car ride labeled as the subway: "the car ride Nov 28 at night is labeled as subway, but it's incredibly different when I look at its data".
     - Probably Sat Nov 28, 11:50 pm (`20261128-235032`), the only recording that night: check.
     - To do: find what made it the subway, and what in its data tells a car from a train, then check that on every ride.

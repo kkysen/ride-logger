@@ -1,12 +1,13 @@
 // Scratch: at each subway stop at a named station, how far the position is from the station (m):
-// dead reckoned (GNSS, the IMU, and the station pins), joined along the track (`ride_fusion::track::join`),
+// dead reckoned (GNSS, the IMU, and the station pins), joined along the track (`ride_fusion::path::join`),
 // which puts a joined stop on its station by construction, and joined with that stop left out as an anchor
 // (its neighbors joined across it, its position from the speeds along the track): the honest score.
 // The speeds are left unheld to the track, which would carry each station's place into the left out one.
+use ride_fusion::path::join;
 use ride_fusion::position::PositionEstimate;
 use ride_fusion::replay::Replay;
 use ride_fusion::stations::meters;
-use ride_fusion::track::{join, place};
+use ride_fusion::track::place;
 
 fn at(positions: &[PositionEstimate], t: i64) -> Option<&PositionEstimate> {
     positions

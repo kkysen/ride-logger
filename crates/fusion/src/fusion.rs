@@ -4231,10 +4231,10 @@ impl Fusion {
     }
 
     /// Positions at every fix and sample time so far, smoothed over the whole ride,
-    /// and underground joined along the track between stations (see [`crate::track::join`]).
+    /// and underground joined along the track between stations (see [`crate::path::join`]).
     pub fn positions(&self) -> Vec<PositionEstimate> {
         let mut positions = self.dead_reckoned();
-        crate::track::join(
+        crate::path::join(
             &mut positions,
             &self.smoothed(),
             &self.stop_records(),
@@ -4526,8 +4526,8 @@ impl Fusion {
         self.recent.iter().copied().collect()
     }
 
-    /// The live map's path underground, as [`crate::track::join`] places a past ride's (without
-    /// [`crate::track::blend`]: the live map draws GPS fixes, not dead reckoning), from what starts in the window:
+    /// The live map's path underground, as [`crate::path::join`] places a past ride's (but only
+    /// between stops and fixes on the track: the live map draws GPS fixes, not dead reckoning), from what starts in the window:
     /// - each leg between stations (see [`crate::track::legs`]), once the train stops at its far station;
     /// - into a tunnel, from the last good fix to the first station stopped at, and out of one, from the
     ///   station to the first good fix, along the track the fix is on (see [`crate::track::to_station`]);
