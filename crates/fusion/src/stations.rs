@@ -166,6 +166,27 @@ pub fn car_type(ntt: Option<bool>, beacons: bool, lines: &[String]) -> Option<Ca
     })
 }
 
+/// The color riders know a line at this station by: in New York, the MTA's (`data.ny.gov`, `s692-irgq`),
+/// which are also the ones on the app's map, and elsewhere the map's.
+pub(crate) fn line_color(line: &str, at: &Station) -> Option<[u8; 3]> {
+    if at.mapped {
+        return world().line_colors.get(line).copied();
+    }
+    Some(match line {
+        "A" | "C" | "E" => [0x00, 0x62, 0xcf],
+        "B" | "D" | "F" | "M" => [0xeb, 0x68, 0x00],
+        "G" => [0x79, 0x95, 0x34],
+        "J" | "Z" => [0x8e, 0x5c, 0x33],
+        "N" | "Q" | "R" | "W" => [0xf6, 0xbc, 0x26],
+        "L" | "S" => [0x7c, 0x85, 0x8c],
+        "1" | "2" | "3" => [0xd8, 0x22, 0x33],
+        "4" | "5" | "6" => [0x00, 0x99, 0x52],
+        "7" => [0x9a, 0x38, 0xa1],
+        "SIR" => [0x08, 0x17, 0x9c],
+        _ => return None,
+    })
+}
+
 /// Every station known, New York's first.
 pub(crate) fn all() -> &'static [Station] {
     &world().stations

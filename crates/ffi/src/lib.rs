@@ -223,6 +223,11 @@ pub struct TimelineSegment {
     /// Walking, stairs, or an elevator or escalator, rather than a subway leg.
     #[prost(bool, tag = "4")]
     pub walking: bool,
+    /// Whether [`Self::label`] is a line, to be shown as its bullet, and its color (0xRRGGBB) if known.
+    #[prost(bool, tag = "5")]
+    pub is_line: bool,
+    #[prost(uint32, optional, tag = "6")]
+    pub color: Option<u32>,
 }
 
 impl From<ride_fusion::fusion::Segment> for TimelineSegment {
@@ -233,6 +238,10 @@ impl From<ride_fusion::fusion::Segment> for TimelineSegment {
             end_ns: s.end_ns,
             walking: !matches!(s.doing, Doing::Subway { .. }),
             label: match s.doing {
+            is_line: line.is_some(),
+            color: line
+                .and_then(|l| l.color)
+                .map(|[r, g, b]| u32::from_be_bytes([0, r, g, b])),
                 Doing::Walking => "walking".to_string(),
                 Doing::Stairs { up: true } => "stairs up".to_string(),
                 Doing::Stairs { up: false } => "stairs down".to_string(),
@@ -240,7 +249,7 @@ impl From<ride_fusion::fusion::Segment> for TimelineSegment {
                 Doing::ElevatorOrEscalator { up: false } => {
                     "elevator or escalator down".to_string()
                 }
-                Doing::Subway { line: Some(l) } => l,
+                Doing::Subway { line: Some(l) } => l.name,
                 Doing::Subway { line: None } => "subway".to_string(),
             },
         }

@@ -683,12 +683,19 @@ pub struct Segment {
     pub doing: Doing,
 }
 
+/// A line as riders know it: its name, and its color if it has one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Line {
+    pub name: String,
+    pub color: Option<[u8; 3]>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Doing {
     Walking,
     /// In the subway, on a train or waiting for one, on this line if known.
     Subway {
-        line: Option<String>,
+        line: Option<Line>,
     },
     /// Climbing or descending stairs (see [`crate::vertical`]).
     Stairs {
@@ -2284,7 +2291,7 @@ impl Fusion {
     }
 
     /// The line of a subway leg from its stops (see [`Self::timeline`]).
-    fn leg_line(&self, from: i64, to: i64) -> Option<String> {
+    fn leg_line(&self, from: i64, to: i64) -> Option<Line> {
         let lag = (RECORDS_SETTLE_S * 1e9) as i64;
         let stops: Vec<trips::RiderStop> = recent(&self.train_stops, |x| x.0.t_ns, from - 1, lag)
             .iter()
@@ -2300,15 +2307,19 @@ impl Fusion {
         if stops.is_empty() {
             return None;
         }
+        let named = |name: String| Line {
+            color: stations::line_color(&name, stops[0].station),
+            name,
+        };
         if let Some(route) = self.trips.route(&stops, to) {
-            return Some(route);
+            return Some(named(route));
         }
         let mut lines = stops[0].station.lines.clone();
         for s in &stops[1..] {
             lines.retain(|l| s.station.lines.contains(l));
         }
         match &lines[..] {
-            [line] => Some(line.clone()),
+            [line] => Some(named(line.clone())),
             _ => None,
         }
     }

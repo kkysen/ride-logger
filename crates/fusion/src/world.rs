@@ -29,6 +29,8 @@ pub(crate) struct World {
     pub grid: OnceLock<(TrackGrid, Vec<String>)>,
     /// The squares' track, but not yards and sidings.
     pub rail: RailGrid,
+    /// The squares' subways', light rail's, and trams' lines' colors, by name.
+    pub line_colors: HashMap<String, [u8; 3]>,
     pub complex_lines: Kept<String>,
     pub same_spot_lines: Kept<String>,
     pub stop_ids: Kept<&'static str>,
@@ -382,6 +384,11 @@ fn kept(mut world: World) -> &'static World {
 }
 
 fn add(world: &mut World, region: &Region) {
+    for line in region.lines.iter().filter(|l| l.kind != Kind::Train) {
+        if let Some(color) = line.color {
+            world.line_colors.entry(line.name.clone()).or_insert(color);
+        }
+    }
     let own = world.stations.len();
     let id = |i: usize| format!("osm:{i}");
     for (i, s) in region.stations.iter().enumerate() {
