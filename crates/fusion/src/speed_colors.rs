@@ -1,16 +1,18 @@
 //! Speed colors for maps: the one definition both the app's live map and `ride map` use.
 //!
-//! A light-to-dark blue ramp in fixed bands, narrow at low speeds and wide at high ones,
+//! A ramp from dark blue through purple, red, and orange to light yellow in fixed bands, narrow at low speeds and wide at high ones,
 //! so a color means the same speed on every ride and every map.
 //! Each scale covers its kind of ride's top speed; a ride uses the first whose limit its top speed is within.
 //!
 //! Maps can instead color by acceleration along the track: a diverging ramp from orange (braking)
 //! through gray (steady) to purple (speeding up), in fixed bands of m/s^2, one scale for every ride.
 
-/// Sequential blue ramp, as ARGB: light is slow, dark is fast.
+/// As ARGB, dark is slow and light is fast, so the order shows without telling the hues apart.
+/// It has several hues as the bands of one (blue) looked alike on the map, but no greens, which are the map's parks.
+/// The steps between bands are equal as seen (in OKLab).
 pub const RAMP_ARGB: [u32; 10] = [
-    0xFF86B6EF, 0xFF6DA7EC, 0xFF5598E7, 0xFF3987E5, 0xFF2A78D6, 0xFF256ABF, 0xFF1C5CAB, 0xFF184F95,
-    0xFF104281, 0xFF0D366B,
+    0xFF1F2F9E, 0xFF5D2BB6, 0xFF8E29B9, 0xFFBC259E, 0xFFD93072, 0xFFEC4B42, 0xFFF57A1B, 0xFFFAA71C,
+    0xFFF7D32B, 0xFFF3FA8C,
 ];
 
 /// For a point with no fused speed.
