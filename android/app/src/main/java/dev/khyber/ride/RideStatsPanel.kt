@@ -36,10 +36,10 @@ private fun accel(mps2: Double) = "%.2f ${Units.accelUnit}".format(Units.accel(m
 internal fun RideStats.shown(): List<Pair<String, List<Stat>>> {
     fun peak(label: String, p: RidePeak?, note: String? = null, text: (Double) -> String) =
         p?.let { Stat(label, text(it.value), it.atNs, note) }
-    val quickest = if (Units.mph) "0 to 30 mph" to to30Mph else "0 to 50 km/h" to to50Kmh
+    val quickest = if (Units.mph) "Fastest 0 to 30 mph" to to30Mph else "Fastest 0 to 50 km/h" to to50Kmh
     return listOf(
         "Speed" to listOfNotNull(
-            peak("Top speed", top, if (maybeFaster) "May have gone faster where the speed was uncertain" else null, ::speed),
+            peak("Top speed", top, if (maybeFaster) "May have been faster where the speed was uncertain" else null, ::speed),
             movingMps?.let { Stat("Average while moving", speed(it)) },
             (movingS + stillS).takeIf { it > 0 && movingMps != null }?.let {
                 Stat("Average with stops", speed(movingMps!! * movingS / it))
@@ -48,22 +48,22 @@ internal fun RideStats.shown(): List<Pair<String, List<Stat>>> {
         "Time and distance" to listOfNotNull(
             Stat("Distance", Units.distance(distanceM)),
             Stat("Total time", clockDuration(seconds)),
-            Stat("Moving", clockDuration(movingS)),
-            Stat("Standing still", clockDuration(stillS)),
+            Stat("Time moving", clockDuration(movingS)),
+            Stat("Time standing still", clockDuration(stillS)),
         ),
         "Speeding up and braking" to listOfNotNull(
-            peak("Fastest start from a stop", fromStop, text = ::accel),
-            peak("Fastest speeding up", speedingUp, text = ::accel)
+            peak("Hardest start from a stop", fromStop, text = ::accel),
+            peak("Hardest speeding up", speedingUp, text = ::accel)
                 ?.takeIf { fromStop == null || speedingUp!!.value > fromStop!!.value * 1.05 },
             peak("Hardest braking", braking, text = ::accel),
             peak(quickest.first, quickest.second) { "%.1f s".format(it) },
         ),
         "Stops" to listOfNotNull(
             Stat("Stops", "$stops"),
-            averageDwellS?.let { Stat("Average stop", clockDuration(it)) },
+            averageDwellS?.let { Stat("Average stop length", clockDuration(it)) },
             peak("Longest stop", longestDwell, text = ::clockDuration),
-            toOpenS?.let { Stat("Stopping to doors opening", clockDuration(it), note = "On average") },
-            openS?.let { Stat("Doors open", clockDuration(it), note = "On average") },
+            toOpenS?.let { Stat("Stop to doors opening", clockDuration(it), note = "On average") },
+            openS?.let { Stat("Doors open for", clockDuration(it), note = "On average") },
             toMoveS?.let { Stat("Doors closing to moving", clockDuration(it), note = "On average") },
         ).takeIf { stops > 0u }.orEmpty(),
     ).filter { it.second.isNotEmpty() }
@@ -77,7 +77,7 @@ internal fun RideStatsStrip(stats: RideStats, onOpen: () -> Unit) {
         stats.top?.let { "Top speed" to speed(it.value) },
         stats.movingMps?.let { "Avg moving" to speed(it) },
         "Distance" to Units.distance(stats.distanceM),
-        if (stats.stops > 0u) "Stops" to "${stats.stops}" else "Still" to clockDuration(stats.stillS),
+        if (stats.stops > 0u) "Stops" to "${stats.stops}" else "Time still" to clockDuration(stats.stillS),
     )
     Column {
         HorizontalDivider(color = colors.outlineVariant)
@@ -171,7 +171,7 @@ private fun RunRow(run: RideRun, fastest: Boolean, onShow: (Long) -> Unit) {
                 ).joinToString(" · "),
                 style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
             )
-            if (fastest) Text("Fastest average", style = MaterialTheme.typography.labelMedium, color = colors.primary)
+            if (fastest) Text("Fastest", style = MaterialTheme.typography.labelMedium, color = colors.primary)
         }
         Text(clockDuration((run.toNs - run.fromNs) / 1e9), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
         RideGlyph(RideIcon.Next, tint = colors.onSurfaceVariant)

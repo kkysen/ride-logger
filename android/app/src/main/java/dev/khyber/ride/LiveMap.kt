@@ -163,7 +163,7 @@ internal fun TrackMapPanel(
     // A past ride's last point is no more to see than any other.
     val shown = selected ?: last?.takeIf { live }?.let { MapSelection(it) }
     val label = when {
-        selected?.point?.estimated == true -> "Estimated spot"
+        selected?.point?.estimated == true -> "Estimated location"
         selected != null -> "Selected point"
         last != null && last !== points.lastOrNull() -> "Last estimated spot"
         else -> "Latest fix"

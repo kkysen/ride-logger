@@ -273,7 +273,7 @@ fun SpeedGraphPanel(
                             when {
                                 selected != null -> details.orEmpty()
                                 dragToInspect -> "Tap or drag to inspect"
-                                else -> "Pinch to zoom, drag to pan, double-tap to undo"
+                                else -> "Pinch to zoom, drag to move, double-tap to zoom back out"
                             },
                             Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant,
@@ -388,9 +388,9 @@ private fun selectionLabel(ns: Long, stops: List<LiveStop>, taps: List<TapMark>,
     return listOfNotNull(
         event?.label,
         stop?.let { it.station ?: "Stop" },
-        parts?.let { "Stopped ${time(it.whole)}" },
+        parts?.let { "Stopped for ${time(it.whole)}" },
         parts?.toOpen?.let { "doors opened after ${time(it)}" },
-        parts?.open?.let { "open ${time(it)}" },
+        parts?.open?.let { "open for ${time(it)}" },
         parts?.toMove?.let { "moved ${time(it)} after closing" },
     ).joinToString(" · ").ifEmpty { null }
 }
