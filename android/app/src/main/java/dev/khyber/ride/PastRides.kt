@@ -36,7 +36,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.khyber.ride.proto.ManualEvent
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import uniffi.ride_ffi.ReplayProgress
 import uniffi.ride_ffi.RideClock
@@ -236,6 +238,23 @@ fun PastRideScreen(id: String, onBack: () -> Unit) {
     var durationS by remember { mutableStateOf<Long?>(null) }
     var replayAnyway by remember { mutableStateOf(false) }
     val replaysDir = File(context.filesDir, "replays").path
+    // A ride recorded without the map around it, replayed again once that's downloaded.
+    LaunchedEffect(id, replay != null, state.recording) {
+        if (replay == null || state.recording) return@LaunchedEffect
+        val dir = File(RecorderService.sessionsDir(), id)
+        withContext(Dispatchers.IO) {
+            runCatching {
+                runInterruptible { fetchPastRails(context, dir) { !Thread.currentThread().isInterrupted } }
+                if (cachedReplay(dir.path, replaysDir) != null) return@runCatching null
+                replaySession(dir.path, replaysDir, object : ReplayProgress {
+                    override fun onProgress(fraction: Double) = Unit
+                })
+            }
+        }.onSuccess { if (it != null) replay = it }.onFailure {
+            if (it is CancellationException) throw it
+            Log.w("RideLogger", "replaying with the map failed", it)
+        }
+    }
     LaunchedEffect(id, state.recording, replayAnyway) {
         if (replay != null) return@LaunchedEffect
         if (state.recording && !replayAnyway) {

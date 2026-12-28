@@ -59,6 +59,54 @@ fn stations_and_track_outside_new_york() {
     );
     assert!(world::load_session(&next).is_empty());
 
+    // A past ride recorded without its squares gets them all at once, and nothing's asked for in New York
+    // until it goes faster than the subway does: a railroad's train, whose track isn't built in.
+    let past = dir.path().join("past");
+    let ride = |places: &[(f64, f64, f32)]| {
+        use ride_session::proto::{Location, Record, RecordChunk, record::Payload};
+        let info = ride_session::proto::SessionInfo {
+            format_version: ride_session::FORMAT_VERSION,
+            ..Default::default()
+        };
+        ride_session::write::write_session_info(&past, &info).unwrap();
+        let records = places
+            .iter()
+            .map(|&(lat, lon, speed)| Record {
+                payload: Some(Payload::Location(Location {
+                    latitude_degrees: lat,
+                    longitude_degrees: lon,
+                    speed_meters_per_second: Some(speed),
+                    speed_accuracy_meters_per_second: Some(0.3),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            })
+            .collect();
+        let _ =
+            std::fs::remove_file(past.join(format!("location.{}", ride_session::STREAM_EXTENSION)));
+        let mut stream = ride_session::write::StreamWriter::create(&past, "location").unwrap();
+        stream
+            .append(&RecordChunk {
+                records,
+                ..Default::default()
+            })
+            .unwrap();
+        stream.write_pending().unwrap();
+        let session = ride_session::read::Session::open(&past).unwrap();
+        world::squares_along(&session, &cache).unwrap()
+    };
+    std::fs::create_dir_all(&past).unwrap();
+    assert_eq!(ride(&[(40.75, -73.98, 20.0)]), []);
+    assert!(!past.join(world::SESSION_RAIL_DIR).exists());
+    assert_eq!(ride(&[(philadelphia.0, philadelphia.1, 20.0)]), []);
+    assert!(
+        past.join(world::SESSION_RAIL_DIR)
+            .join(square.file_name())
+            .exists()
+    );
+    let new_york = ride_rail::square_of(40.75, -73.98).unwrap();
+    assert!(ride(&[(40.75, -73.98, 30.0)]).contains(&new_york));
+
     let map = world::map_files(&cache).unwrap();
     let read = |p| serde_json::from_slice::<serde_json::Value>(&std::fs::read(p).unwrap()).unwrap();
     let (tracks, lines) = (read(&map[0].tracks), read(&map[0].lines));

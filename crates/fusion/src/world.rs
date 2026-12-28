@@ -11,6 +11,7 @@ use std::sync::{Mutex, OnceLock, RwLock};
 use anyhow::Context;
 use ride_rail::{Bounds, Kind, Region, Square};
 
+use crate::live_speed::SUBWAY_MAX_SPEED_MPS;
 use crate::stations::{self, Station, meters};
 use crate::track::{self, Shape, TrackGrid};
 use crate::trips;
@@ -183,6 +184,10 @@ fn wanted(at: (f64, f64)) -> Vec<Square> {
     if stations::in_new_york(at) {
         return Vec::new();
     }
+    around(at)
+}
+
+fn around(at: (f64, f64)) -> Vec<Square> {
     let mut squares = Square::covering(Bounds {
         south: at.0 - NEXT_WITHIN_DEG,
         west: at.1 - NEXT_WITHIN_DEG,
@@ -213,6 +218,66 @@ pub fn load_near(
             Ok(file) if Region::decode(&file).is_ok() => {
                 keep_in_session(session_dir, &name, &file)?
             }
+            _ => missing.push(square),
+        }
+    }
+    Ok(missing)
+}
+
+/// Places along a recorded ride are asked about this far (m) apart, well within [`NEXT_WITHIN_DEG`] of a square's edge.
+const PLACES_APART_M: f64 = 5_000.0;
+/// A speed this sure (m/s) counts as faster than the subway goes.
+const FAST_SURE_MPS: f32 = 1.0;
+
+/// As [`load_near`], for everywhere a recorded ride went: for one recorded before squares were downloaded, or offline.
+/// Its replay loads them ([`load_session`]), so this only gives the session those `cache_dir` has.
+pub fn squares_along(
+    session: &ride_session::read::Session,
+    cache_dir: &Path,
+) -> anyhow::Result<Vec<Square>> {
+    use ride_session::proto::record::Payload;
+    if !session.stream_path("location").exists() {
+        return Ok(Vec::new());
+    }
+    let mut squares: Vec<Square> = Vec::new();
+    let mut last: Option<(f64, f64)> = None;
+    let mut railroad = false;
+    for record in session
+        .read_records("location")?
+        .chunks
+        .into_iter()
+        .flat_map(|c| c.records)
+    {
+        let Some(Payload::Location(l)) = record.payload else {
+            continue;
+        };
+        let at = (l.latitude_degrees, l.longitude_degrees);
+        // What's built in for New York has no railroads, and the subway doesn't go this fast.
+        let fast = !railroad
+            && l.speed_meters_per_second
+                .is_some_and(|v| f64::from(v) > SUBWAY_MAX_SPEED_MPS)
+            && l.speed_accuracy_meters_per_second
+                .is_some_and(|a| a < FAST_SURE_MPS);
+        if l.is_mock || (!fast && last.is_some_and(|p| meters(p, at) < PLACES_APART_M)) {
+            continue;
+        }
+        railroad |= fast;
+        last = Some(at);
+        for square in if railroad { around(at) } else { wanted(at) } {
+            if !squares.contains(&square) {
+                squares.push(square);
+            }
+        }
+    }
+    let rail = session.dir.join(SESSION_RAIL_DIR);
+    let mut missing = Vec::new();
+    for square in squares {
+        let name = square.file_name();
+        if rail.join(&name).exists() {
+            continue;
+        }
+        match std::fs::read(cache_dir.join(&name)) {
+            Ok(file) if Region::decode(&file).is_ok() => write_whole(&rail.join(name), &file)?,
             _ => missing.push(square),
         }
     }

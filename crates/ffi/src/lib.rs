@@ -827,7 +827,25 @@ pub fn rail_requests(
 ) -> Result<Vec<RailRequest>, RideError> {
     let missing =
         ride_fusion::world::load_near(session_dir.as_ref(), cache_dir.as_ref(), (lat, lon))?;
-    Ok(missing
+    Ok(requests(missing))
+}
+
+/// [`rail_requests`] for everywhere a past ride went (see `ride_fusion::world::squares_along`),
+/// for one recorded without its squares. With those, replaying it again names its stations.
+#[uniffi::export]
+pub fn past_rail_requests(
+    session_dir: String,
+    cache_dir: String,
+) -> Result<Vec<RailRequest>, RideError> {
+    let session = ride_session::read::Session::open(&session_dir)?;
+    Ok(requests(ride_fusion::world::squares_along(
+        &session,
+        cache_dir.as_ref(),
+    )?))
+}
+
+fn requests(missing: Vec<ride_rail::Square>) -> Vec<RailRequest> {
+    missing
         .into_iter()
         .map(|square| {
             let b = square.bounds();
@@ -839,7 +857,7 @@ pub fn rail_requests(
                 body: ride_rail::overpass_query(square),
             }
         })
-        .collect())
+        .collect()
 }
 
 /// A kept square's files for the map: its tracks, and its colored lines and stations, as GeoJSON.
@@ -1034,7 +1052,7 @@ pub struct RideReplay {
     pub stops: Vec<LiveStop>,
     #[prost(message, repeated, tag = "4")]
     pub timeline: Vec<TimelineSegment>,
-    /// The core the cache was made by ([`core_hash`]); not for the app.
+    /// What the cache was made by (see [`replay_build`]); not for the app.
     #[prost(string, tag = "5")]
     pub build: String,
     /// Unix ms minus elapsed-realtime ms over the ride, from its start, to show times on the clock.
@@ -1071,23 +1089,42 @@ fn replay_cache_path(session_dir: &str, cache_dir: &str) -> std::path::PathBuf {
     std::path::Path::new(cache_dir).join(format!("{id}.pb"))
 }
 
-/// The replay cached at `cache`, if this core ([`core_hash`]) made it.
-fn read_cached_replay(cache: &std::path::Path) -> Option<RideReplay> {
+/// What a session's replay is made by: this core ([`core_hash`]), and the map's squares the session has,
+/// so one made before they were downloaded is made again.
+fn replay_build(session_dir: &str) -> String {
+    let rail = std::path::Path::new(session_dir).join(ride_fusion::world::SESSION_RAIL_DIR);
+    let squares = std::fs::read_dir(rail).map_or(0, |dir| {
+        dir.filter_map(Result::ok)
+            .filter(|f| f.path().extension().is_some_and(|e| e == "bin"))
+            .count()
+    });
+    if squares == 0 {
+        core_hash()
+    } else {
+        format!("{} {squares} squares", core_hash())
+    }
+}
+
+/// The replay cached at `cache`, if it was made as one would be now (see [`replay_build`]).
+fn read_cached_replay(cache: &std::path::Path, build: &str) -> Option<RideReplay> {
     use prost::Message;
     std::fs::read(cache)
         .ok()
         .and_then(|b| RideReplay::decode(&b[..]).ok())
-        .filter(|r| r.build == core_hash())
+        .filter(|r| r.build == build)
 }
 
 /// The replay [`replay_session`] cached for this session, without replaying it if there's none:
 /// cheap enough to show a past ride while recording.
 #[uniffi::export]
 pub fn cached_replay(session_dir: String, cache_dir: String) -> Option<RideReplay> {
-    read_cached_replay(&replay_cache_path(&session_dir, &cache_dir))
+    read_cached_replay(
+        &replay_cache_path(&session_dir, &cache_dir),
+        &replay_build(&session_dir),
+    )
 }
 
-/// Replays a past ride, or reads the replay cached in `cache_dir` if this core ([`core_hash`]) made it.
+/// Replays a past ride, or reads the replay cached in `cache_dir` if it still holds (see [`replay_build`]).
 /// The cache is per session and never in the session's directory, which is uploaded;
 /// tap edits and recompression don't change what a replay gives, so neither invalidates it.
 #[uniffi::export]
@@ -1096,11 +1133,11 @@ pub fn replay_session(
     cache_dir: String,
     progress: Arc<dyn ReplayProgress>,
 ) -> Result<RideReplay, RideError> {
-    let build = core_hash();
+    let build = replay_build(&session_dir);
     use prost::Message;
     let session = ride_session::read::Session::open(&session_dir)?;
     let cache = replay_cache_path(&session_dir, &cache_dir);
-    if let Some(cached) = read_cached_replay(&cache) {
+    if let Some(cached) = read_cached_replay(&cache, &build) {
         return Ok(cached);
     }
     let options = ride_fusion::replay::Options {

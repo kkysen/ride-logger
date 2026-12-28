@@ -2218,8 +2218,11 @@ Wrong data first (72 to 75), then the screens (76 to 79).
       Now it starts where Android's own location stays at first (good to 40 m at Penn), and follows the track from there:
       within 5 m of it through the tunnel. It needs the map's squares, which the app now downloads for a past ride too (item 75).
     - 16 other rides have a path from their start now too.
-75. "SEPTA L stops aren't labeled on the graph" (Sat Dec 26, 1:43 pm).
-    - The replay since item 65 names its stations (item 66), so first check whether the app shows a past ride's old results, or the graph drops the names.
+75. Done, not on the phone: "SEPTA L stops aren't labeled on the graph" (Sat Dec 26, 1:43 pm).
+    - It was recorded before the app downloaded the map around rides outside New York (item 65), and nothing got it for a past ride.
+      Now opening one downloads what's missing, in the background, then replays it and shows that instead. It needs a network the first time.
+    - All 8 stops are named then. The Amtrak ride's need 1 to 8 squares, New York's too, for the railroads' tracks there.
+    - Not tried yet with the app itself downloading: only with the same squares built on the laptop.
 76. The graph:
     - "I see stops, but only if I zoom in really far. should probably stack then on top of the stop time so you can see them sooner":
       the station's name above the stop's time, instead of the two on one line.
