@@ -1,0 +1,23 @@
+[package]
+name = "ride-rail"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Rail stations, lines, and track anywhere, from OpenStreetMap: built and read on the phone and on computers.
+[dependencies]
+anyhow.workspace = true
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+zstd.workspace = true
+# Only for the `ride-rail` program, which prebuilds files from `.osm.pbf` extracts.
+clap = { workspace = true, optional = true }
+osmpbf = { version = "0.3.8", optional = true }
+
+[features]
+pbf = ["dep:clap", "dep:osmpbf"]
+
+[[bin]]
+name = "ride-rail"
+required-features = ["pbf"]
