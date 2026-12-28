@@ -10,12 +10,15 @@ use crate::{SESSION_INFO_FILE, STREAM_EXTENSION, SessionInfo};
 /// Level used while recording; cheap, since post-ride recompression squeezes further.
 pub const LIVE_ZSTD_LEVEL: i32 = 3;
 
+/// Writes `session.pb`, over an earlier one too (a stream added during the ride): whole or not at all.
 pub fn write_session_info(dir: &Path, info: &SessionInfo) -> anyhow::Result<()> {
     fs::create_dir_all(dir)?;
     let path = dir.join(SESSION_INFO_FILE);
-    let mut file = File::create(path)?;
+    let tmp = dir.join(format!(".{SESSION_INFO_FILE}.tmp"));
+    let mut file = File::create(&tmp)?;
     file.write_all(&info.encode_length_delimited_to_vec())?;
     file.sync_all()?;
+    fs::rename(tmp, path)?;
     Ok(())
 }
 
