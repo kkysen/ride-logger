@@ -42,7 +42,7 @@ Each item's file has what the rider asked, what's been tried, and the results.
 - **64. [Good speed underground](docs/plan/064-speed-underground.md)**
   Get something outside the IMU for long legs, fix the filter's overconfidence, and recheck the live speed on new rides.
 - **82. [Film out the window](docs/plan/082-film-out-the-window.md)**
-  Being built. Then film one clip, to see whether the tunnel's columns and lights can be made out.
+  Install it and film one clip, to check the recording and see whether the tunnel's columns and lights can be made out.
 - **85. [Live speed late to reach 0 underground](docs/plan/085-live-speed-late-to-zero.md)**
   Find why the live speed is late.
 - **81. [Speed jumps between estimates](docs/plan/081-jumps-between-estimates.md)**

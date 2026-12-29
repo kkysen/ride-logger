@@ -1,6 +1,6 @@
 # Item 82: Short videos out the window, to calibrate the speed underground
 
-**State:** being built (2026-12-29).
+**State:** built (`0443549`, `c34345d`), not on the phone yet. No real camera has run it.
 
 ## What the rider asked (2026-12-29)
 
@@ -28,15 +28,22 @@ exposure and focus can be set, and the ride's audio goes on at full quality. The
 Whether columns or lights can be made out in a dark tunnel through a reflecting window, with motion blur.
 The first clip filmed here tells; film one before building anything to read them.
 
-## To build
+## What was built
 
-- A button that records a clip while the ride keeps recording, with each frame's time on the sensors' clock
-  (Camera2's sensor timestamps; check the phone's timestamp source is `REALTIME`).
-- Fixed short exposure, fixed focus, and optical and electronic stabilization off, if the phone allows.
-- The clip kept in the ride's session, so it's copied off with it.
-- Its size shown, and the rider able to stop it at any time.
-- A small preview to aim by, and the camera's permission asked the first time it's used.
-- Recording a clip must never stop the sensors or audio; if the camera fails, only the clip stops.
+A camera button above the plot opens a preview in the plot's place, with one button to start and stop a clip.
+It films 1080p at 60 frames a second in H.265 at 20 Mbps (about 150 MB a minute, not measured), or what the phone has instead,
+with the focus at infinity, stabilization off, and an exposure of 1/500, 1/250, or 1/125 s.
+A clip is `clip-<n>.h265` in the ride's folder, a raw stream that plays up to where a crash cut it off.
+Each frame's time, exposure, ISO, and rolling shutter are in the `camera` stream; `ride summary` lists the clips.
+A failure, low storage (under 2 GB), leaving the screen, or the ride's end stops only the clip.
+
+## What the first clip has to show
+
+- Whether the phone gives 60 frames a second, a fixed exposure, and `REALTIME` timestamps.
+- Whether every frame matches its capture record: `ride summary` doesn't say how many don't.
+- Whether the preview is upright, and the ISO follows the light.
+- Whether the sensors and audio go on without gaps while filming.
+- Whether each way of ending a clip saves it.
 
 The clips are labels for calibration only, like the taps, never needed for the live speed.
 
