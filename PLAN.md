@@ -11,10 +11,10 @@ Each item's file has what the rider asked, what's been tried, and the results.
 
 ## Next
 
-1. Film out the window (82), to measure the speed underground against something.
-2. Smaller speed jumps (81).
-3. The live speed reaching 0 on time at stops (85).
-4. The lines and changes the ride summaries get wrong (86).
+1. Install the app and film one clip out the window (82), to measure the speed underground against something.
+2. The live speed reaching 0 on time at stops (85).
+3. The lines and changes the ride summaries get wrong (86).
+4. The speed jumps that are left (81).
 
 ## Left to do
 
@@ -46,7 +46,7 @@ Each item's file has what the rider asked, what's been tried, and the results.
 - **85. [Live speed late to reach 0 underground](docs/plan/085-live-speed-late-to-zero.md)**
   Find why the live speed is late.
 - **81. [Speed jumps between estimates](docs/plan/081-jumps-between-estimates.md)**
-  Being worked on: most of the 112 jumps left are where GPS fixes with a poor speed switch which estimate is shown.
+  Look at Thu Oct 29, 11:37 am first, then at GPS speeds that contradict each other, the cause of most of the 73 left.
 - **1. [Live speed underground with nothing holding it](docs/plan/001-live-speed-holds-underground.md)**
   Start the hold earlier: 73 of 107 tapped stops still reach over 10 mph during the dwell.
 - **6. [Lorimer St dwell and Bedford Av's speed sign](docs/plan/006-lorimer-st-and-bedford-av.md)**
