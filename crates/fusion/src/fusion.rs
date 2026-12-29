@@ -5622,10 +5622,23 @@ fn stop_records(
                 .map(|&(t, _)| t)
                 .collect();
             match walked.last() {
-                Some(&last) => match first_departure(last) {
-                    Some(d) => (Some(last), Some(d)),
-                    None => (None, None),
-                },
+                Some(&last) => {
+                    let felt = first_departure(last);
+                    // By the speed, if the train had long left: steps taken for walking near 72 St put
+                    // 96 St's departure 2 minutes late, at the next pull (Mon Oct 26, 11:10 am).
+                    let left = pulled_away
+                        .iter()
+                        .copied()
+                        .find(|&t| t > from && t < limit)
+                        .filter(|&t| felt.is_some_and(|d| d > t + s_ns(PULL_FELT_LATE_S)));
+                    match left {
+                        Some(left) => {
+                            let boarded = walked.iter().copied().rfind(|&t| t <= left);
+                            (boarded.or(Some(left)), Some(left))
+                        }
+                        None => (felt.map(|_| last), felt),
+                    }
+                }
                 None if on_platform => (None, ridden_departure),
                 None => (None, None),
             }
@@ -6566,6 +6579,24 @@ mod tests {
         assert_eq!(r[0].dwell_s(), None);
         // The closing, heard from the platform within a minute, is still the train's.
         assert_eq!(r[0].doors_closed_ns, Some(125 * S));
+    }
+
+    #[test]
+    fn a_change_of_trains_leaves_by_the_speed_not_a_later_pull() {
+        // 96 St (Mon Oct 26, 11:10 am): off at 100 s, on at 140 s, and away at 150 s by the speed;
+        // the next pull felt is at 260 s, after steps taken for walking.
+        let mut w = windows(0, 300, 104..144);
+        w.iter_mut()
+            .filter(|(t, _)| *t == 240 * S)
+            .for_each(|(_, s)| *s = true);
+        let records =
+            |left: &[i64]| stop_records(&[stop(100)], &[], &[260 * S], &w, &[], left)[0].clone();
+        let r = records(&[150 * S]);
+        assert_eq!(r.departed_ns, Some(150 * S));
+        assert!(r.boarded_ns.is_some_and(|t| t <= 150 * S));
+        // With none by the speed, or one just before the pull, it's the one felt.
+        assert_eq!(records(&[]).departed_ns, Some(260 * S));
+        assert_eq!(records(&[257 * S]).departed_ns, Some(260 * S));
     }
 
     #[test]
