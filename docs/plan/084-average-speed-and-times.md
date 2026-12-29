@@ -1,6 +1,6 @@
 # Item 84: Average speed and times
 
-**State:** done (`887f90b`), not on the phone yet.
+**State:** done (`887f90b`), on the phone (0.1.32), not tried there yet.
 
 ## What the rider asked (2026-12-29)
 

@@ -1,6 +1,6 @@
 # Item 81: Speed jumps where one estimate takes over from another
 
-**State:** partly done (`af323b1`, `2a87d10`, not on the phone). 73 jumps are left on 88 rides, from 112.
+**State:** partly done (`af323b1`, `2a87d10`; on the phone in 0.1.32). 73 jumps are left on 88 rides, from 112.
 
 ## The problem
 

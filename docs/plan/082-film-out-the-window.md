@@ -1,6 +1,6 @@
 # Item 82: Short videos out the window, to calibrate the speed underground
 
-**State:** built (`0443549`, `c34345d`), not on the phone yet. No real camera has run it.
+**State:** built (`0443549`, `c34345d`), on the phone (0.1.32), not tried there yet. No real camera has run it.
 
 ## What the rider asked (2026-12-29)
 

@@ -1,6 +1,6 @@
 # Item 83: A summary of each ride
 
-**State:** done (`da22259`), not on the phone yet. Item 86 has the lines and changes that come out wrong.
+**State:** done (`da22259`), on the phone (0.1.32), not tried there yet. Item 86 has the lines and changes that come out wrong.
 
 The rider (2026-12-29): "can we also give a summary to each ride based on what I rode in it?", "and use route bullets".
 

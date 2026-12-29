@@ -11,7 +11,7 @@ Each item's file has what the rider asked, what's been tried, and the results.
 
 ## Next
 
-1. Install the app and film one clip out the window (82), to measure the speed underground against something.
+1. Film one clip out the window (82), to measure the speed underground against something.
 2. The live speed reaching 0 on time at stops (85).
 3. The lines and changes the ride summaries get wrong (86).
 4. The speed jumps that are left (81).
