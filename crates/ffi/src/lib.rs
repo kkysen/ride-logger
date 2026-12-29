@@ -1134,6 +1134,14 @@ pub struct RideStats {
     pub to_move_s: Option<f64>,
     #[prost(message, repeated, tag = "19")]
     pub runs: Vec<RideRun>,
+    #[prost(double, tag = "20")]
+    pub foot_s: f64,
+    #[prost(double, tag = "21")]
+    pub unknown_s: f64,
+    #[prost(double, optional, tag = "22")]
+    pub average_mps: Option<f64>,
+    #[prost(double, tag = "23")]
+    pub waiting_s: f64,
 }
 
 impl From<ride_fusion::stats::Peak> for RidePeak {
@@ -1167,6 +1175,10 @@ impl From<ride_fusion::stats::Stats> for RideStats {
             moving_s: s.moving_s,
             still_s: s.still_s,
             moving_mps: s.moving_mps,
+            foot_s: s.foot_s,
+            waiting_s: s.waiting_s,
+            unknown_s: s.unknown_s,
+            average_mps: s.average_mps,
             top: s.top.map(RidePeak::from),
             maybe_faster: s.maybe_faster,
             speeding_up: s.speeding_up.map(RidePeak::from),
@@ -1338,7 +1350,7 @@ pub fn replay_session(
             accel_mps2: s.map(|s| s.accel_mps2),
         })
         .collect();
-    let stats = ride_fusion::stats::stats(&r.smoothed, &r.stops, &r.timeline);
+    let stats = ride_fusion::stats::stats(&r.smoothed, &r.stops, &r.timeline, &r.departures);
     let replay = RideReplay {
         stats: Some(stats.into()),
         positions,

@@ -58,7 +58,8 @@ class RidePageTest {
         LiveSeries.Sample(s * second, 18 * sin(t), if (t > 0) 0.7 * cos(t) else 0.0)
     }
     private val stats = RideStats(
-        seconds = 690.0, distanceM = 5840.0, movingS = 510.0, stillS = 180.0, movingMps = 11.4, top = RidePeak(18.0, 67 * second),
+        seconds = 690.0, distanceM = 5840.0, movingS = 450.0, stillS = 180.0, footS = 40.0, waitingS = 20.0, unknownS = 0.0,
+        averageMps = 8.1, movingMps = 11.4, top = RidePeak(18.0, 67 * second),
         maybeFaster = true, speedingUp = RidePeak(1.2, 26 * second), fromStop = RidePeak(1.2, 26 * second),
         braking = RidePeak(1.1, 100 * second), to30Mph = RidePeak(15.8, 25 * second), to50Kmh = RidePeak(16.4, 25 * second),
         stops = 7u, averageDwellS = 25.0, longestDwell = RidePeak(31.0, 110 * second), toOpenS = 4.0, openS = 15.0, toMoveS = 6.0,

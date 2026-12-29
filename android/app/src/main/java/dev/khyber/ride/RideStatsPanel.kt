@@ -40,16 +40,17 @@ internal fun RideStats.shown(): List<Pair<String, List<Stat>>> {
     return listOf(
         "Speed" to listOfNotNull(
             peak("Top speed", top, if (maybeFaster) "May have been faster where the speed was uncertain" else null, ::speed),
+            averageMps?.let { Stat("Average speed on vehicle", speed(it)) },
             movingMps?.let { Stat("Average while moving", speed(it)) },
-            (movingS + stillS).takeIf { it > 0 && movingMps != null }?.let {
-                Stat("Average with stops", speed(movingMps!! * movingS / it))
-            },
         ),
         "Time and distance" to listOfNotNull(
             Stat("Distance", Units.distance(distanceM)),
             Stat("Total time", clockDuration(seconds)),
             Stat("Time moving", clockDuration(movingS)),
             Stat("Time standing still", clockDuration(stillS)),
+            Stat("Time on foot", clockDuration(footS)),
+            Stat("Time waiting", clockDuration(waitingS)).takeIf { waitingS >= 0.5 },
+            Stat("Time with no speed data", clockDuration(unknownS)).takeIf { unknownS >= 0.5 },
         ),
         "Speeding up and braking" to listOfNotNull(
             peak("Hardest start from a stop", fromStop, text = ::accel),
@@ -75,7 +76,7 @@ internal fun RideStatsStrip(stats: RideStats, onOpen: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val first = listOfNotNull(
         stats.top?.let { "Top speed" to speed(it.value) },
-        stats.movingMps?.let { "Avg moving" to speed(it) },
+        stats.averageMps?.let { "Average" to speed(it) },
         "Distance" to Units.distance(stats.distanceM),
         if (stats.stops > 0u) "Stops" to "${stats.stops}" else "Time still" to clockDuration(stats.stillS),
     )

@@ -61,6 +61,14 @@ pub struct Stats {
     /// Riding: not walking, on stairs, or in an elevator.
     pub moving_s: f64,
     pub still_s: f64,
+    /// Walking, on stairs, or in an elevator, moving or not.
+    pub foot_s: f64,
+    /// Off the train, not on foot: standing on a platform (see [`crate::aboard`]).
+    pub waiting_s: f64,
+    /// In gaps between speeds: with the four above, all of `seconds`.
+    pub unknown_s: f64,
+    /// The average on a vehicle, its stops included.
+    pub average_mps: Option<f64>,
     /// The average while riding and moving.
     pub moving_mps: Option<f64>,
     pub top: Option<Peak>,
@@ -141,7 +149,13 @@ impl<'a> Traveled<'a> {
     }
 }
 
-pub fn stats(speeds: &[SmoothedSpeed], stops: &[StopRecord], timeline: &[Segment]) -> Stats {
+/// `departures` are the trains' start surges.
+pub fn stats(
+    speeds: &[SmoothedSpeed],
+    stops: &[StopRecord],
+    timeline: &[Segment],
+    departures: &[i64],
+) -> Stats {
     let (Some(first), Some(last)) = (speeds.first(), speeds.last()) else {
         return Stats::default();
     };
@@ -154,10 +168,12 @@ pub fn stats(speeds: &[SmoothedSpeed], stops: &[StopRecord], timeline: &[Segment
         .filter(|s| !matches!(s.doing, Doing::Subway { .. }))
         .map(|s| (s.start_ns, s.end_ns))
         .collect();
-    let on_foot = |t: i64| {
-        let i = feet.partition_point(|f| f.1 < t);
-        feet.get(i).is_some_and(|f| f.0 <= t)
+    let within = |spans: &[(i64, i64)], t: i64| {
+        let i = spans.partition_point(|f| f.1 < t);
+        spans.get(i).is_some_and(|f| f.0 <= t)
     };
+    let on_foot = |t: i64| within(&feet, t);
+    let off = crate::aboard::off_train(speeds, stops, timeline, departures);
     let sure = |s: &SmoothedSpeed| {
         s.sigma_mps < SURE_MPS && (s.speed_mps - SUBWAY_MAX_SPEED_MPS).abs() > AT_LIMIT_MPS
     };
@@ -171,10 +187,16 @@ pub fn stats(speeds: &[SmoothedSpeed], stops: &[StopRecord], timeline: &[Segment
     for w in speeds.windows(2) {
         let dt = seconds(w[0].elapsed_realtime_ns, w[1].elapsed_realtime_ns);
         if dt > GAP_S {
+            out.unknown_s += dt;
             continue;
         }
         let v = (w[0].speed_mps + w[1].speed_mps) / 2.0;
         if on_foot(w[0].elapsed_realtime_ns) {
+            out.foot_s += dt;
+            continue;
+        }
+        if within(&off, w[0].elapsed_realtime_ns) {
+            out.waiting_s += dt;
             continue;
         }
         if v >= STILL_MPS {
@@ -184,6 +206,8 @@ pub fn stats(speeds: &[SmoothedSpeed], stops: &[StopRecord], timeline: &[Segment
             out.still_s += dt;
         }
     }
+    let vehicle_s = out.moving_s + out.still_s;
+    out.average_mps = (vehicle_s > 0.0).then_some(moving_m / vehicle_s);
     out.moving_mps = (out.moving_s > 0.0).then_some(moving_m / out.moving_s);
     out.top = top(riding.iter().filter(|s| sure(s)));
     out.maybe_faster = top(riding.iter())
@@ -363,7 +387,7 @@ mod tests {
 
     #[test]
     fn a_ride_in_numbers() {
-        let s = stats(&ride(0.3), &[], &[]);
+        let s = stats(&ride(0.3), &[], &[], &[]);
         assert!((s.seconds - 120.0).abs() < 1e-9);
         assert!((s.distance_m - 1560.0).abs() < 1.0, "{}", s.distance_m);
         assert!((s.moving_s - 96.0).abs() <= 1.0 && (s.still_s - 24.0).abs() <= 1.0);
@@ -381,22 +405,22 @@ mod tests {
         for s in &mut speeds[40..60] {
             (s.speed_mps, s.sigma_mps) = (24.0, 2.0);
         }
-        let s = stats(&speeds, &[], &[]);
+        let s = stats(&speeds, &[], &[], &[]);
         assert_eq!(s.top.unwrap().value, 20.0);
         assert!(s.maybe_faster);
         // One at the subway's limit is the limit's.
         speeds[50].speed_mps = SUBWAY_MAX_SPEED_MPS;
         speeds[50].sigma_mps = 0.1;
-        assert_eq!(stats(&speeds, &[], &[]).top.unwrap().value, 20.0);
+        assert_eq!(stats(&speeds, &[], &[], &[]).top.unwrap().value, 20.0);
 
-        let s = stats(&ride(3.0), &[], &[]);
+        let s = stats(&ride(3.0), &[], &[], &[]);
         assert_eq!((s.top, s.braking, s.to_30_mph), (None, None, None));
         assert!(s.maybe_faster && s.moving_mps.is_some());
 
         // Taken for standing a moment, at full speed.
         let mut speeds = ride(0.3);
         speeds[50].speed_mps = 0.5;
-        let s = stats(&speeds, &[], &[]);
+        let s = stats(&speeds, &[], &[], &[]);
         assert!((s.braking.unwrap().value - 1.25).abs() < 1e-9);
         assert!((s.speeding_up.unwrap().value - 1.0).abs() < 1e-9);
 
@@ -405,8 +429,28 @@ mod tests {
             end_ns: 120 * S,
             doing: Doing::Walking,
         };
-        let s = stats(&ride(0.3), &[], &[walk]);
+        let s = stats(&ride(0.3), &[], &[walk], &[]);
         assert_eq!((s.top, s.moving_s, s.moving_mps), (None, 0.0, None));
         assert!(s.distance_m > 1500.0);
+    }
+
+    #[test]
+    fn the_times_add_up_to_the_total() {
+        // On foot for the last 20 s, with 10 s of speeds missing before.
+        let mut speeds = ride(0.3);
+        speeds.drain(51..60);
+        let walk = Segment {
+            start_ns: 100 * S,
+            end_ns: 120 * S,
+            doing: Doing::Walking,
+        };
+        let s = stats(&speeds, &[], &[walk], &[]);
+        assert!((s.unknown_s - 10.0).abs() < 1e-9, "{}", s.unknown_s);
+        assert!((s.foot_s - 20.0).abs() < 1e-9, "{}", s.foot_s);
+        assert!(s.moving_s > 0.0 && s.still_s > 0.0);
+        let sum = s.moving_s + s.still_s + s.foot_s + s.waiting_s + s.unknown_s;
+        assert!((sum - s.seconds).abs() < 1e-9, "{sum} {}", s.seconds);
+        let vehicle_m = s.moving_mps.unwrap() * s.moving_s;
+        assert_eq!(s.average_mps, Some(vehicle_m / (s.moving_s + s.still_s)));
     }
 }
