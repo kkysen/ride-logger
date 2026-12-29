@@ -1,3 +1,12 @@
-85. Live, the speed is late to reach 0 underground: 3 s after the "train stopped" taps it's over 3 mph at 54% of about 426 stops,
-    and only 11% are within 2 s of the tap (with GNSS hidden, 2026-12-29). The finished speed is 0.8 s off, 86% within 2 s.
-    Starts are good in both: 0.5 s live, 83% within 2 s.
+# Item 85: The live speed is late to reach 0 underground
+
+**State:** not started. It's a measurement.
+
+With GNSS hidden (2026-12-29):
+
+| | Live | Finished |
+|---|---|---|
+| After a stop | Over 3 mph 3 s after the "train stopped" taps at 54% of about 426 stops; only 11% within 2 s | 0.8 s off; 86% within 2 s |
+
+Starts are good in both: live, they're 0.5 s off, and 83% are within 2 s.
+Only stopping is late live.

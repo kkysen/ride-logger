@@ -82,6 +82,6 @@ Details for each step are in `README.md` under "Your steps".
       Send me the "Application (client) ID"; it goes in `ride.onedriveClientId` in `~/.gradle/gradle.properties`,
       then reinstall and sign in in the app.
 - [x] OpenCelliD: signed up and sent the key (2026-10-23); it knows too few of our subway cells to use
-      (see `PLAN.md`), so it isn't built.
+      (see `docs/plan/session-2026-10-21.md`), so it isn't built.
 - [x] GitHub Actions: add the four `RIDE_SIGNING_*` repository secrets (README step 6), then ask me to push.
       They let CI sign APKs with your one key, so CI builds install over local ones; it means uploading the key to GitHub.

@@ -1,1 +1,3 @@
-15. Done (`a96ba38`): `just test-rust` passes again.
+# Item 15: `just test-rust` passes again
+
+**State:** done (`a96ba38`).

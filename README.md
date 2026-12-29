@@ -2,7 +2,7 @@
 
 Records rides (trains, buses, planes) from an Android phone's sensors
 for later offline analysis, without ever losing data.
-See `PLAN.md` for the design.
+See [`PLAN.md`](PLAN.md) for what's left to do, and [`docs/plan/design.md`](docs/plan/design.md) for the design.
 
 Layout:
 
