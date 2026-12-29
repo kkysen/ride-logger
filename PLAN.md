@@ -2309,10 +2309,6 @@ Items 72 to 79 are the rider's notes from trying 0.1.30's graph and map on past 
       Kept in the ride's session, so it is copied off with it.
       Show the clip's size, and let the rider stop it at any time.
       Recording a clip must never stop the sensors or audio from recording.
-    - Alternative needing no new app code, for the first trial: the phone's own camera app while Ride Logger records,
-      lined up afterward by the audio both recorded, if both can use the microphone at once,
-      or else by the phone's movement.
-      Not checked whether both get the microphone.
     - The clips are labels for calibration only, like the taps: never needed for the live speed.
     - Which clips are worth most: a whole leg from one station's stop to the next one's stop, underground,
       phone held still against the window.
