@@ -229,7 +229,7 @@ const GNSS_RECENT_S: f64 = 5.0;
 const GNSS_REACH_MPS2: f64 = 3.0;
 /// The worst GNSS Doppler sigma (m/s) that sets the speed over the IMU's prediction rather than being gated by it:
 /// the phone's fixes claim 0.8 to 1 m/s walking and our own solution 0.1, a bad one of our own 2.5 (`20261030-160000`).
-const GNSS_WINS_MAX_SIGMA_MPS: f64 = 1.5;
+pub(crate) const GNSS_WINS_MAX_SIGMA_MPS: f64 = 1.5;
 const AXIS_MIN_VARIANCE: f64 = 0.002;
 const DEPARTURE_EVIDENCE_MPS: f64 = 1.0;
 const SIGN_EVIDENCE: f64 = 2.0;

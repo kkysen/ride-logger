@@ -659,7 +659,10 @@ fn step_estimator(
             })))
         }
         Pending::Measurements(_) => {
-            let (speed, sigma) = own?;
+            // A weak solution can mask several much better fixes from the phone.
+            // Use the same threshold as the estimator uses to trust Doppler over the IMU.
+            let (speed, sigma) =
+                own.filter(|&(_, s)| s <= crate::live_speed::GNSS_WINS_MAX_SIGMA_MPS)?;
             estimator.on_gnss_speed(t_ns, speed, sigma);
             *last_own_solution_ns = Some(t_ns);
             Some(Input::Speed(Box::new((speed, sigma))))
