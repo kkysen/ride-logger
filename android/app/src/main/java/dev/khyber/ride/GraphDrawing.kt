@@ -257,9 +257,7 @@ internal class GraphDrawing(
 
     /** A line's name as on its trains and signs: in a circle of its color, or a pill if it's long. */
     private fun DrawScope.bullet(line: String, color: Color, middle: Float, room: Float) {
-        // As the MTA does, black only on the yellow lines.
-        val on = if (color.luminance() > 0.4f) Color.Black else Color.White
-        val name = text.measure(line, style.copy(color = on, fontWeight = FontWeight.Bold))
+        val name = text.measure(line, style.copy(color = bulletInk(color), fontWeight = FontWeight.Bold))
         val high = size.height - 1.dp.toPx()
         val wide = maxOf(high, name.size.width + 10.dp.toPx())
         if (wide > room) return
@@ -298,3 +296,6 @@ internal class GraphDrawing(
         }
     }
 }
+
+/** A bullet's text color, as the MTA does: black only on the yellow lines. */
+internal fun bulletInk(color: Color) = if (color.luminance() > 0.4f) Color.Black else Color.White

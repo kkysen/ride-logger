@@ -1197,6 +1197,79 @@ impl From<ride_fusion::stats::Stats> for RideStats {
     }
 }
 
+/// A line a ride took: its name, and its color (0xRRGGBB) if known.
+#[derive(Clone, PartialEq, uniffi::Record, prost::Message)]
+pub struct RideLine {
+    #[prost(string, tag = "1")]
+    pub name: String,
+    #[prost(uint32, optional, tag = "2")]
+    pub color: Option<u32>,
+}
+
+/// What was ridden, for a line or two of text (see `ride_fusion::summary::Summary`, which says what each is).
+/// At most one of the `is_` is set: none for a recording with hardly any movement.
+#[derive(Clone, PartialEq, uniffi::Record, prost::Message)]
+pub struct RideSummary {
+    #[prost(bool, tag = "1")]
+    pub is_subway: bool,
+    #[prost(bool, tag = "2")]
+    pub is_train: bool,
+    #[prost(bool, tag = "3")]
+    pub is_vehicle: bool,
+    #[prost(bool, tag = "4")]
+    pub is_walk: bool,
+    #[prost(message, repeated, tag = "5")]
+    pub lines: Vec<RideLine>,
+    #[prost(string, optional, tag = "6")]
+    pub from: Option<String>,
+    #[prost(string, optional, tag = "7")]
+    pub to: Option<String>,
+    #[prost(uint32, tag = "8")]
+    pub changes: u32,
+    /// Where each change was, or none of them unless all are known.
+    #[prost(string, repeated, tag = "9")]
+    pub changed_at: Vec<String>,
+    #[prost(uint32, tag = "10")]
+    pub stops: u32,
+    #[prost(double, tag = "11")]
+    pub seconds: f64,
+    #[prost(double, tag = "12")]
+    pub distance_m: f64,
+}
+
+impl RideSummary {
+    fn new(s: ride_fusion::summary::Summary, distance_m: f64) -> Self {
+        use ride_fusion::summary::Kind;
+        let name = |s: &ride_fusion::stations::Station| s.name.clone();
+        RideSummary {
+            is_subway: s.kind == Kind::Subway,
+            is_train: s.kind == Kind::Train,
+            is_vehicle: s.kind == Kind::Vehicle,
+            is_walk: s.kind == Kind::Walk,
+            from: s.from.map(name),
+            to: s.to.map(name),
+            changes: s.changes.len() as u32,
+            changed_at: s
+                .changes
+                .iter()
+                .map(|c| c.map(name))
+                .collect::<Option<_>>()
+                .unwrap_or_default(),
+            lines: s
+                .lines
+                .into_iter()
+                .map(|l| RideLine {
+                    name: l.name,
+                    color: l.color.map(|[r, g, b]| u32::from_be_bytes([0, r, g, b])),
+                })
+                .collect(),
+            stops: s.stops,
+            seconds: s.seconds,
+            distance_m,
+        }
+    }
+}
+
 /// A past ride replayed and smoothed over all of it (`ride_fusion::replay`), for its map and graph.
 #[derive(Clone, PartialEq, uniffi::Record, prost::Message)]
 pub struct RideReplay {
@@ -1223,6 +1296,9 @@ pub struct RideReplay {
     /// Always there.
     #[prost(message, optional, tag = "9")]
     pub stats: Option<RideStats>,
+    /// Always there.
+    #[prost(message, optional, tag = "10")]
+    pub summary: Option<RideSummary>,
 }
 
 /// A hash of the Rust that decides what a replay gives (see `build.rs`): app builds that don't change it
@@ -1239,13 +1315,39 @@ pub trait ReplayProgress: Send + Sync {
     fn on_progress(&self, fraction: f64);
 }
 
-/// Where [`replay_session`] caches a session's replay: by the session directory's name.
-fn replay_cache_path(session_dir: &str, cache_dir: &str) -> std::path::PathBuf {
+/// Where [`replay_session`] caches a session's replay, by the session directory's name, and its summary.
+fn replay_cache_paths(
+    session_dir: &str,
+    cache_dir: &str,
+) -> (std::path::PathBuf, std::path::PathBuf) {
     let id = std::path::Path::new(session_dir)
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    std::path::Path::new(cache_dir).join(format!("{id}.pb"))
+    let dir = std::path::Path::new(cache_dir);
+    (
+        dir.join(format!("{id}.pb")),
+        dir.join(format!("{id}.summary.pb")),
+    )
+}
+
+/// Writes a cache file whole or not at all.
+fn write_cache(path: &std::path::Path, message: &impl prost::Message) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let partial = path.with_extension("pb.partial");
+    std::fs::write(&partial, message.encode_to_vec())?;
+    std::fs::rename(&partial, path)
+}
+
+/// The summary [`replay_session`] wrote for this session, without replaying it or reading its replay,
+/// even if an older core made it: an old summary beats none, and replaying the ride writes it again.
+#[uniffi::export]
+pub fn cached_summary(session_dir: String, cache_dir: String) -> Option<RideSummary> {
+    use prost::Message;
+    let (_, summary) = replay_cache_paths(&session_dir, &cache_dir);
+    RideSummary::decode(&std::fs::read(summary).ok()?[..]).ok()
 }
 
 /// What a session's replay is made by: this core ([`core_hash`]), and the map's squares the session has,
@@ -1264,23 +1366,23 @@ fn replay_build(session_dir: &str) -> String {
     }
 }
 
-/// The replay cached at `cache`, if it was made as one would be now (see [`replay_build`]).
-fn read_cached_replay(cache: &std::path::Path, build: &str) -> Option<RideReplay> {
-    use prost::Message;
-    std::fs::read(cache)
-        .ok()
-        .and_then(|b| RideReplay::decode(&b[..]).ok())
-        .filter(|r| r.build == build)
-}
-
 /// The replay [`replay_session`] cached for this session, without replaying it if there's none:
-/// cheap enough to show a past ride while recording.
+/// cheap enough to show a past ride while recording. Only one made as it would be now (see [`replay_build`]).
 #[uniffi::export]
 pub fn cached_replay(session_dir: String, cache_dir: String) -> Option<RideReplay> {
-    read_cached_replay(
-        &replay_cache_path(&session_dir, &cache_dir),
-        &replay_build(&session_dir),
-    )
+    use prost::Message;
+    let (cache, summary_cache) = replay_cache_paths(&session_dir, &cache_dir);
+    let replay = std::fs::read(cache)
+        .ok()
+        .and_then(|b| RideReplay::decode(&b[..]).ok())
+        .filter(|r| r.build == replay_build(&session_dir))?;
+    if let Some(summary) = &replay.summary
+        && !summary_cache.exists()
+    {
+        // A failed write only means trying again next time.
+        let _ = write_cache(&summary_cache, summary);
+    }
+    Some(replay)
 }
 
 /// Replays a past ride, or reads the replay cached in `cache_dir` if it still holds (see [`replay_build`]).
@@ -1293,10 +1395,8 @@ pub fn replay_session(
     progress: Arc<dyn ReplayProgress>,
 ) -> Result<RideReplay, RideError> {
     let build = replay_build(&session_dir);
-    use prost::Message;
     let session = ride_session::read::Session::open(&session_dir)?;
-    let cache = replay_cache_path(&session_dir, &cache_dir);
-    if let Some(cached) = read_cached_replay(&cache, &build) {
+    if let Some(cached) = cached_replay(session_dir.clone(), cache_dir.clone()) {
         return Ok(cached);
     }
     let options = ride_fusion::replay::Options {
@@ -1351,7 +1451,17 @@ pub fn replay_session(
         })
         .collect();
     let stats = ride_fusion::stats::stats(&r.smoothed, &r.stops, &r.timeline, &r.departures);
+    let summary = ride_fusion::summary::summary(
+        session.info.start_elapsed_realtime_ns,
+        &r.stops,
+        &r.timeline,
+        &stats,
+        &r.named,
+        &r.departures,
+    );
+    let summary = RideSummary::new(summary, stats.distance_m);
     let replay = RideReplay {
+        summary: Some(summary.clone()),
         stats: Some(stats.into()),
         positions,
         problems: r.problems,
@@ -1364,11 +1474,9 @@ pub fn replay_session(
             - session.info.start_elapsed_realtime_ns / 1_000_000,
     };
     // A failed write only means replaying again next time.
-    let _ = std::fs::create_dir_all(&cache_dir).and_then(|()| {
-        let partial = cache.with_extension("pb.partial");
-        std::fs::write(&partial, replay.encode_to_vec())?;
-        std::fs::rename(&partial, &cache)
-    });
+    let (cache, summary_cache) = replay_cache_paths(&session_dir, &cache_dir);
+    let _ = write_cache(&cache, &replay);
+    let _ = write_cache(&summary_cache, &summary);
     Ok(replay)
 }
 
@@ -1565,6 +1673,37 @@ pub fn format_version() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_summary_outlives_its_replay() {
+        let dir = std::env::temp_dir().join(format!("ride-summary-{}", std::process::id()));
+        let cache = dir.display().to_string();
+        let session = "/sessions/20261021-182135".to_string();
+        let summary = RideSummary {
+            is_subway: true,
+            to: Some("Chambers St".into()),
+            changes: 1,
+            ..RideSummary::default()
+        };
+        let replay = |build: String| RideReplay {
+            summary: Some(summary.clone()),
+            build,
+            ..RideReplay::default()
+        };
+        let (path, summary_path) = replay_cache_paths(&session, &cache);
+        assert!(cached_summary(session.clone(), cache.clone()).is_none());
+        // A replay cached with no summary file: reading it writes one.
+        write_cache(&path, &replay(core_hash())).unwrap();
+        assert!(cached_replay(session.clone(), cache.clone()).is_some());
+        assert!(cached_summary(session.clone(), cache.clone()) == Some(summary.clone()));
+        // Another core's replay is no longer read, but the summary still is.
+        write_cache(&path, &replay("older".into())).unwrap();
+        assert!(cached_replay(session.clone(), cache.clone()).is_none());
+        assert!(cached_summary(session, cache) == Some(summary.clone()));
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(summary_path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
 
     /// A copy kept from the changes alone matches the whole ride's smoothing, however seldom it asks.
     #[test]

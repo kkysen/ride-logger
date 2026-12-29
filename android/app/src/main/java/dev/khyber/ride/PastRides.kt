@@ -1,5 +1,6 @@
 package dev.khyber.ride
 
+import android.content.Context
 import android.os.SystemClock
 import android.util.Log
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +24,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -38,20 +40,28 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.khyber.ride.proto.ManualEvent
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import uniffi.ride_ffi.ReplayProgress
 import uniffi.ride_ffi.RideClock
 import uniffi.ride_ffi.RideReplay
+import uniffi.ride_ffi.RideSummary
 import uniffi.ride_ffi.SessionSpan
 import uniffi.ride_ffi.cachedReplay
+import uniffi.ride_ffi.cachedSummary
 import uniffi.ride_ffi.replaySession
 import uniffi.ride_ffi.sessionMarks
 import uniffi.ride_ffi.sessionSpan
 
-private data class RideSummary(val span: SessionSpan?, val bytes: Long?, val compacted: Boolean)
+internal data class RideDetails(val span: SessionSpan?, val summary: RideSummary?, val bytes: Long?, val compacted: Boolean) {
+    /** The ride's length (s), once its end is known. */
+    val durationS: Long? get() = span?.let { s -> s.endUnixMs?.let { (it - s.startUnixMs) / 1000 } }
+}
 
 // Reading a span decodes the barometer. Limit parallel reads while scrolling through a long history.
 private val historyIO = Dispatchers.IO.limitedParallelism(2)
@@ -62,7 +72,7 @@ private val historyIO = Dispatchers.IO.limitedParallelism(2)
  */
 private object History {
     var rides by mutableStateOf<List<File>?>(null)
-    val summaries = mutableStateMapOf<String, RideSummary>()
+    val details = mutableStateMapOf<String, RideDetails>()
 }
 
 @Composable
@@ -75,9 +85,58 @@ internal fun rideFolders(): List<File>? {
     return History.rides
 }
 
-private suspend fun readSummary(dir: File, includeSize: Boolean): RideSummary = withContext(historyIO) {
-    RideSummary(
+/** Where replays and their summaries are cached: not with the rides, which are uploaded. */
+private fun Context.replaysDir() = File(filesDir, "replays").path
+
+/** Makes the summaries of rides replayed by no core yet, so with none to show. */
+private object SummaryMaker {
+    // One replay at a time: each takes memory.
+    private val mutex = Mutex()
+    // Not tried again until the app restarts.
+    private val failed = ConcurrentHashMap.newKeySet<String>()
+
+    /** The ride being replayed: opening it waits for that rather than replaying it twice at once. */
+    @Volatile private var making: String? = null
+
+    /**
+     * Replays a ride in the background for its summary, unless one is being recorded by its turn,
+     * and only one short enough for its replay to leave a recording that starts meanwhile its memory.
+     * The replay itself can't be stopped, so leaving the list only keeps those waiting from starting.
+     */
+    suspend fun make(dir: File, replaysDir: String, durationS: Long): RideSummary? {
+        if (durationS > MAX_REPLAY_WHILE_RECORDING_S || dir.name in failed) return null
+        return mutex.withLock {
+            if (RecorderService.state.value.recording) return null
+            making = dir.name
+            try {
+                withContext(Dispatchers.Default) {
+                    // The ride page may have made one while this waited.
+                    cachedSummary(dir.path, replaysDir) ?: replaySession(dir.path, replaysDir, object : ReplayProgress {
+                        override fun onProgress(fraction: Double) = Unit
+                    }).summary
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failed += dir.name
+                Log.w("RideLogger", "replaying ${dir.name} for its summary failed", e)
+                null
+            } finally {
+                making = null
+            }
+        }
+    }
+
+    suspend fun awaitReplayOf(id: String) {
+        if (making == id) mutex.withLock {}
+    }
+}
+
+private suspend fun readDetails(context: Context, dir: File, includeSize: Boolean): RideDetails = withContext(historyIO) {
+    RideDetails(
         runCatching { sessionSpan(dir.path) }.onFailure { Log.w("RideLogger", "reading ride times failed", it) }.getOrNull(),
+        runCatching { cachedSummary(dir.path, context.replaysDir()) }
+            .onFailure { Log.w("RideLogger", "reading the ride's summary failed", it) }.getOrNull(),
         if (includeSize) dir.walkTopDown().filter { it.isFile }.sumOf { it.length() } else null,
         File(dir, ".recompressed").exists(),
     )
@@ -91,15 +150,15 @@ private fun SessionSpan.times(): String {
 }
 
 @Composable
-private fun RideRow(
+internal fun RideRow(
     id: String,
-    summary: RideSummary?,
+    details: RideDetails?,
     onOpen: () -> Unit,
     current: Boolean = false,
     onTaps: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
-    val span = summary?.span
+    val span = details?.span
     val duration = span?.endUnixMs?.let { clockDuration((it - span.startUnixMs) / 1000.0) }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(
@@ -123,11 +182,12 @@ private fun RideRow(
             if (span != null) {
                 Text(span.times(), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             }
+            if (!current) details?.summary?.let { RideSummaryText(it) }
             if (onTaps != null) {
                 val metadata = listOfNotNull(
                     id.takeIf { current || span != null },
-                    summary?.bytes?.let { "%.1f MB".format(it / 1e6) },
-                    "compacted".takeIf { summary?.compacted == true },
+                    details?.bytes?.let { "%.1f MB".format(it / 1e6) },
+                    "compacted".takeIf { details?.compacted == true },
                 )
                 if (metadata.isNotEmpty()) {
                     Text(metadata.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
@@ -160,11 +220,22 @@ internal fun LazyListScope.pastRides(
         else -> items(rides, key = { it.name }, contentType = { "ride" }) { dir ->
             val id = dir.name
             val current = id == currentId
+            val context = LocalContext.current
+            // The rest of the state changes all the time while recording.
+            val state = RecorderService.state.collectAsStateWithLifecycle()
+            val recording by remember { derivedStateOf { state.value.recording } }
             LaunchedEffect(dir, current) {
-                if (!current) History.summaries[id] = readSummary(dir, includeSize = true)
+                if (!current) History.details[id] = readDetails(context, dir, includeSize = true)
+            }
+            val details = History.details[id]
+            val durationS = details?.durationS
+            LaunchedEffect(dir, current, recording, durationS, details?.summary == null) {
+                if (current || recording || durationS == null || details.summary != null) return@LaunchedEffect
+                val summary = SummaryMaker.make(dir, context.replaysDir(), durationS) ?: return@LaunchedEffect
+                History.details[id]?.let { History.details[id] = it.copy(summary = summary) }
             }
             Surface(shape = MaterialTheme.shapes.medium) {
-                RideRow(id, History.summaries[id], { if (current) onCurrent() else onShowRide(id) }, current, { onShowTaps(id) })
+                RideRow(id, details, { if (current) onCurrent() else onShowRide(id) }, current, { onShowTaps(id) })
             }
         }
     }
@@ -223,7 +294,7 @@ fun PastRideScreen(id: String, onBack: () -> Unit) {
     // The time picked on the graph, on the map, or from a stat, shown on both.
     val selected = rememberSaveable(id) { mutableLongStateOf(NO_TIME) }
     LaunchedEffect(id) {
-        span = readSummary(File(RecorderService.sessionsDir(), id), includeSize = false).span
+        span = readDetails(context, File(RecorderService.sessionsDir(), id), includeSize = false).span
         clock = withContext(Dispatchers.IO) { sessionClock(File(RecorderService.sessionsDir(), id).path) }
         taps = withContext(Dispatchers.IO) {
             runCatching { sessionMarks(File(RecorderService.sessionsDir(), id).path) }
@@ -241,7 +312,7 @@ fun PastRideScreen(id: String, onBack: () -> Unit) {
     var uncached by remember { mutableStateOf(false) }
     var durationS by remember { mutableStateOf<Long?>(null) }
     var replayAnyway by remember { mutableStateOf(false) }
-    val replaysDir = File(context.filesDir, "replays").path
+    val replaysDir = context.replaysDir()
     // A ride recorded without the map around it, replayed again once that's downloaded.
     LaunchedEffect(id, replay != null, state.recording) {
         if (replay == null || state.recording) return@LaunchedEffect
@@ -281,6 +352,7 @@ fun PastRideScreen(id: String, onBack: () -> Unit) {
                 progress = fraction
             }
         }
+        SummaryMaker.awaitReplayOf(id)
         withContext(Dispatchers.Default) {
             runCatching {
                 replaySession(
@@ -347,6 +419,7 @@ fun PastRideScreen(id: String, onBack: () -> Unit) {
     RideViewer(
         plot, { plot = it }, onBack, showTaps, { showTaps = !showTaps },
         date = span?.let { "${it.startDate}, ${it.times()}" } ?: id,
+        summary = r.summary,
         footer = { if (stats != null) RideStatsPanel(stats) { selected.longValue = it } },
     ) {
         val shownTaps = if (showTaps) taps else emptyList()

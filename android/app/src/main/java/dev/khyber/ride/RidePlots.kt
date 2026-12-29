@@ -25,6 +25,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import uniffi.ride_ffi.RideSummary
 
 internal enum class Plot(val label: String, val icon: RideIcon, val expand: String) {
     Graph("Graph", RideIcon.Graph, "Expand graph"),
@@ -82,6 +83,8 @@ internal fun RideViewer(
     onToggleTaps: () -> Unit = {},
     /** When a past ride was, under the tabs. */
     date: String? = null,
+    /** What was ridden, under the date. */
+    summary: RideSummary? = null,
     /** Under both the graph and the map. */
     footer: (@Composable () -> Unit)? = null,
     content: @Composable () -> Unit,
@@ -108,6 +111,11 @@ internal fun RideViewer(
                     Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
                     style = MaterialTheme.typography.bodyMedium,
                     textAlign = TextAlign.Center,
+                )
+            }
+            if (summary?.known == true) {
+                RideSummaryText(
+                    summary, Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp), TextAlign.Center,
                 )
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)

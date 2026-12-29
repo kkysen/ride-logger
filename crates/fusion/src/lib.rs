@@ -21,6 +21,7 @@ pub mod stops;
 #[allow(clippy::needless_range_loop)]
 pub mod strapdown;
 pub mod subway;
+pub mod summary;
 pub mod track;
 pub mod trips;
 pub mod vertical;

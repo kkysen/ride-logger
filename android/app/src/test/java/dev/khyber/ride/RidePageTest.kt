@@ -31,10 +31,12 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import uniffi.ride_ffi.LiveStop
 import uniffi.ride_ffi.ReplayPosition
+import uniffi.ride_ffi.RideLine
 import uniffi.ride_ffi.RidePeak
 import uniffi.ride_ffi.RideReplay
 import uniffi.ride_ffi.RideRun
 import uniffi.ride_ffi.RideStats
+import uniffi.ride_ffi.RideSummary
 import uniffi.ride_ffi.TimelineSegment
 
 @RunWith(RobolectricTestRunner::class)
@@ -65,9 +67,14 @@ class RidePageTest {
         stops = 7u, averageDwellS = 25.0, longestDwell = RidePeak(31.0, 110 * second), toOpenS = 4.0, openS = 15.0, toMoveS = 6.0,
         runs = stops.zipWithNext { a, b -> RideRun(a.station!!, b.station!!, a.departedNs!!, b.stoppedNs, 970.0, 11.4, RidePeak(18.0, 67 * second)) },
     )
+    private val summary = RideSummary(
+        isSubway = true, isTrain = false, isVehicle = false, isWalk = false,
+        lines = listOf(RideLine("7", 0x9a38a1u), RideLine("Q", 0xf6bc26u)), from = "Queensboro Plaza", to = "Times Sq-42 St",
+        changes = 1u, changedAt = listOf("5 Av"), stops = 6u, seconds = 690.0, distanceM = 5840.0,
+    )
     private val replay = RideReplay(
         emptyList(), emptyList(), stops, emptyList(), "", 0,
-        (0..690).map { ReplayPosition(it * second, 40.7, -73.9, 5.0, 10.0, 0.0, true, it * 10.0) }, emptyList(), stats,
+        (0..690).map { ReplayPosition(it * second, 40.7, -73.9, 5.0, 10.0, 0.0, true, it * 10.0) }, emptyList(), stats, summary,
     )
 
     private fun save(name: String) = File("build/$name.png").outputStream().use {
@@ -81,7 +88,7 @@ class RidePageTest {
         ui.setContent {
             RideTheme {
                 RideViewer(
-                    Plot.Graph, {}, {}, false, {}, date = "Thu Oct 22, 2026, 6:18:02 pm to 6:29:32 pm",
+                    Plot.Graph, {}, {}, false, {}, date = "Thu Oct 22, 2026, 6:18:02 pm to 6:29:32 pm", summary = summary,
                     footer = { RideStatsPanel(stats) { picked.longValue = it } },
                 ) {
                     SpeedGraphPanel(
