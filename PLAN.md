@@ -2112,6 +2112,10 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
     - Amtrak's stops: Newark is found, but not Trenton (tapped 2:26:37 pm) or Philadelphia (3:06:16 pm), with GNSS at 0 at Trenton.
       Of the 11 stops listed, 10 are false: 9 at 64 to 123 mph, and 1 at 28 mph.
       A stop should never be listed while fresh GNSS says the train is moving that fast.
+      Fixed (`a42d374`, not on the phone): 3 stops listed, at Newark, Trenton, and Philadelphia 30 St, none false.
+      Philadelphia's is 12 s before the tap, with the phone nearly still and no GNSS; getting off is 2 s before its tap.
+    - The 86 mph in the tunnel only comes without the map's railroads: with them (replayed 2026-12-29) it rises smoothly to 62 mph,
+      and is 59 mph where GNSS comes back.
     - The SEPTA T1: 2 of 4 tapped stops found, and live the second lasts 2:05, over the ride to the next.
       Live, the status changes between vehicle, subway, and unknown 9 times in 5 min.
     - Design (decided with the rider, 2026-12-28): rail everywhere in the world, from OpenStreetMap, with agencies' own data where it exists.
@@ -2141,6 +2145,7 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
     - Stops: 7 of the 8 tapped are found, all within 3 s. 5 St (2:02:54 pm), the last, isn't, and there are 2 false ones, at 17 and 32 mph.
       The stations are from the order of the taps and "skipped 11 St", as the app names none.
       Now they're named, on replay (item 65): 8 stops are listed, one of them false.
+      Fixed (`88b0997`, `ebd20ec`, not on the phone): all 8 tapped are found, and no false one. 5 St and getting off there are 4 s before the taps.
     - Left: the live speed still drifts before a stop is known. At the "train stopped" taps it read 51 mph at 30 St, 42 mph at 8 St, and 13 mph at 5 St,
       and at 5 St it rose to 28 mph while the train stood there.
     - "I've been getting door opening a little late. on SEPTA L it seems basically simultaneous with train stopping" (2:00:05 pm)
@@ -2172,6 +2177,7 @@ and Claude Code runs in a `systemd` slice capped at 8 GB (`claude()` in the dotf
     - Location: when the last good fix was close by and recent, carry it on along the track by the speed underground,
       and count a stop where the train slows at a mapped station, with GNSS lost or not.
       First case to fix: Philadelphia 30 St on Amtrak (Thu Dec 24, tapped 3:06:16 pm), missed with no GNSS inside the station.
+      Found since (`a42d374`), from standing nearly still at the station Android's location names, not from the track yet.
     - Live schedule: the trip's expected times say which stations the train stops at and about when,
       so a weak sign of a stop there and then counts, and one between stations, or where the train runs through, counts less.
       The subway's feeds already pick the route (`trips.rs`), but not the stops.
@@ -2274,6 +2280,9 @@ Items 72 to 79 are the rider's notes from trying 0.1.30's graph and map on past 
 81. The speed jumps where one estimate takes over from another without GNSS: 4 large ones on the 88 rides.
     31.5 to 1.7 m/s (Mon Oct 26, 11:10 am), 24.6 to 38.2 (Thu Dec 24, 1:37 pm, on Amtrak), 11.8 to 3.9 (Fri Oct 23, 1:12 am),
     and 12.5 to 19.0 as GNSS ends (Sun Dec 20, 3:07 am). Likely where `overlay_strapped` starts or stops being used, not checked.
+    - The first was the other estimate drifting to 110 mph on foot. Fixed (`b039e92`, not on the phone).
+      Amtrak's only comes without the map's railroads (item 65).
+    - The rest, about 112 jumps over 2.5 m/s in a second on 88 rides, are being looked into (2026-12-29).
 82. Short videos out the window, to calibrate the speed underground (rider, 2026-12-29):
     "would it be helpful if I also sometimes took videos out the window? [...]
     I can't do it consistently since video takes up a ton of storage, uses a ton of battery,
@@ -2288,8 +2297,11 @@ Items 72 to 79 are the rider's notes from trying 0.1.30's graph and map on past 
       the spacing can be measured on a leg whose track length is known.
       Station signs, platform ends, and signals give exact places and times.
       It also gives the exact moments of stopping and starting, better than a tap.
+    - Filmed in this app, not the camera app (rider, 2026-12-29: "why is it the camera app? we can't take videos in our own app?"):
+      the frames are then on the sensors' clock, the exposure and focus can be set, and the ride's own audio goes on at full quality.
+      The clip has no sound of its own.
     - Not tested: whether columns or lights can be made out in a dark tunnel through a reflecting window, with motion blur.
-      Try one clip before building anything.
+      The first clip filmed here tells; film one before building anything to read them.
     - To build: a button that records a clip while the ride keeps recording,
       with each frame's time on the same clock as the sensors
       (Camera2's sensor timestamps; check the phone's timestamp source is `REALTIME`, the elapsed-realtime clock).
@@ -2306,6 +2318,22 @@ Items 72 to 79 are the rider's notes from trying 0.1.30's graph and map on past 
       phone held still against the window.
       First where the speed is worst: legs whose distance is under half of the track's length
       (10% of 373 legs with GNSS hidden).
+      A small preview to aim by, and the camera's permission asked for the first time it's used, not before.
+      If the camera fails, only the clip stops.
+83. A summary of each ride (rider, 2026-12-29: "can we also give a summary to each ride based on what I rode in it?", "and use route bullets"):
+    "1 → 2 from 103 St to Chambers St", then "Changed at 96 St · 5 stops · 21 min".
+    Under the date in the past rides and at the top of a ride's page; the date and time stay its name.
+    Worked out in Rust from the stops and lines, not by AI, and what isn't known is left out. Being built.
+84. The average speed and times (rider, 2026-12-29: "avg speed with stops should be the default for avg speed",
+    "why doesn't time moving + time standing still = total time?", "add time on foot", "probably say avg speed on vehicle?").
+    - Average speed on vehicle: its distance over its time, stops included; "Average while moving" is second.
+    - Time moving, standing still (on the train), on foot, waiting, and with no speed data add up to the total.
+      Standing on the platform is waiting, and walking on it is on foot (rider: "it should detect this and separate it").
+    - Against the taps on 75 rides, getting off is a median 0 s off, and boarding 2.5 s before.
+      Rides started on a platform with no steps count that wait as standing still. Built, not committed.
+85. Live, the speed is late to reach 0 underground: 3 s after the "train stopped" taps it's over 3 mph at 54% of about 426 stops,
+    and only 11% are within 2 s of the tap (with GNSS hidden, 2026-12-29). The finished speed is 0.8 s off, 86% within 2 s.
+    Starts are good in both: 0.5 s live, 83% within 2 s.
 
 ## Future: flights
 - Same logger, in airplane mode: GNSS is receive-only and usually keeps working; needs a window seat, expect weak signal and gaps.
