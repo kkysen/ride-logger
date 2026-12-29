@@ -2274,6 +2274,38 @@ Items 72 to 79 are the rider's notes from trying 0.1.30's graph and map on past 
 81. The speed jumps where one estimate takes over from another without GNSS: 4 large ones on the 88 rides.
     31.5 to 1.7 m/s (Mon Oct 26, 11:10 am), 24.6 to 38.2 (Thu Dec 24, 1:37 pm, on Amtrak), 11.8 to 3.9 (Fri Oct 23, 1:12 am),
     and 12.5 to 19.0 as GNSS ends (Sun Dec 20, 3:07 am). Likely where `overlay_strapped` starts or stops being used, not checked.
+82. Short videos out the window, to calibrate the speed underground (rider, 2026-12-29):
+    "would it be helpful if I also sometimes took videos out the window? [...]
+    I can't do it consistently since video takes up a ton of storage, uses a ton of battery,
+    and I can't use my phone for other stuff during it.
+    but I can take some videos for calibration".
+    - Not set up now: the app records no video, and has no way to import one.
+      Item 9 has video only as a later idea (visual odometry).
+    - What it would give: ground truth underground between stations,
+      where now there is only the track length between stops, and the taps.
+      The times that evenly spaced things pass (tunnel columns, lights, ties) give the speed's shape,
+      and its scale once the spacing is known;
+      the spacing can be measured on a leg whose track length is known.
+      Station signs, platform ends, and signals give exact places and times.
+      It also gives the exact moments of stopping and starting, better than a tap.
+    - Not tested: whether columns or lights can be made out in a dark tunnel through a reflecting window, with motion blur.
+      Try one clip before building anything.
+    - To build: a button that records a clip while the ride keeps recording,
+      with each frame's time on the same clock as the sensors
+      (Camera2's sensor timestamps; check the phone's timestamp source is `REALTIME`, the elapsed-realtime clock).
+      Fixed short exposure, fixed focus, and optical and electronic stabilization off, if the phone allows them.
+      Kept in the ride's session, so it is copied off with it.
+      Show the clip's size, and let the rider stop it at any time.
+      Recording a clip must never stop the sensors or audio from recording.
+    - Alternative needing no new app code, for the first trial: the phone's own camera app while Ride Logger records,
+      lined up afterward by the audio both recorded, if both can use the microphone at once,
+      or else by the phone's movement.
+      Not checked whether both get the microphone.
+    - The clips are labels for calibration only, like the taps: never needed for the live speed.
+    - Which clips are worth most: a whole leg from one station's stop to the next one's stop, underground,
+      phone held still against the window.
+      First where the speed is worst: legs whose distance is under half of the track's length
+      (10% of 373 legs with GNSS hidden).
 
 ## Future: flights
 - Same logger, in airplane mode: GNSS is receive-only and usually keeps working; needs a window seat, expect weak signal and gaps.
