@@ -194,6 +194,8 @@ const ALONG_MPS: f64 = 3.0;
 const MISSED_STOP_WALK_WINDOWS: usize = 6;
 const MISSED_STOP_LOOKBACK_S: f64 = 60.0;
 const ALIGHT_AFTER_STOP_S: f64 = 6.0;
+/// And at least this long (s) after the last departure.
+const MISSED_STOP_RODE_S: f64 = 15.0;
 /// A stop the lurch detector missed, found from its doors (see [`Fusion::stops_by_doors`]): with no stop found from
 /// this long (s) before the closing to the departure, the closing heard at most this late (s) for the departure,
 /// the stop this long (s) before the opening heard (the rider's taps: 1.9 to 5.2 s), but openings are often heard early,
@@ -5547,10 +5549,8 @@ fn stop_records(
         // A lurch just after a departure is its pull ending (see [`LIKELY_AFTER_DEPARTURE_S`]), not a stop to walk
         // off at: a walk along the M across the Williamsburg Bridge 245 s after one (`20261105-220621`, 10:25 pm)
         // was taken for walking off, and held the live speed at 0 as a transfer to Bowery at 44 mph.
-        let pull_ending = departures.iter().any(|&d| {
-            let after_s = (stop.t_ns - d) as f64 * 1e-9;
-            after_s > 0.0 && after_s <= LIKELY_AFTER_DEPARTURE_S
-        });
+        // One found from the walk off itself is no lurch.
+        let pull_ending = stop.score != MISSED_STOP_SCORE && ends_a_pull(&stop, &departures);
         // Walking off: enough steps in a row, starting before the train's departure.
         let alighted = (!on_platform && !pull_ending)
             .then(|| {
@@ -5693,6 +5693,13 @@ fn stop_records(
     out
 }
 
+/// Whether a lurch comes so soon after one of the departures (in time order) that it's likely its pull ending.
+fn ends_a_pull(stop: &train_stops::Stop, departures: &[i64]) -> bool {
+    departures[..departures.partition_point(|&d| d < stop.t_ns)]
+        .last()
+        .is_some_and(|&d| (stop.t_ns - d) as f64 * 1e-9 <= LIKELY_AFTER_DEPARTURE_S)
+}
+
 /// The stop before the departure at `departure` that the lurch detector missed, found from the rider walking off
 /// (see [`MISSED_STOP_WALK_WINDOWS`]), if any.
 fn missed_stop(
@@ -5738,11 +5745,19 @@ fn missed_stop(
         s_ns(MISSED_STOP_DISORDER_S),
     )
     .iter()
-    .any(|(s, ..)| s.t_ns > from && s.t_ns < departure);
+    .filter(|(s, ..)| s.t_ns > from && s.t_ns < departure)
+    // The end of a departure's pull, the phone shaking on, isn't one (as in [`stop_records`]):
+    // 8 St's hid 5 St (SEPTA L, Sat Dec 26, 1:43 pm, at 2:02 pm).
+    .any(|(s, ..)| !(s.moving && ends_a_pull(s, departures)));
+    // Nor one within seconds of leaving another: walking through the open gangway of a G just leaving Smith-9 Sts
+    // was taken for getting off (Fri Nov 27, 6:20 pm).
+    let just_left = departures[..departures.partition_point(|&d| d <= stop_ns)]
+        .last()
+        .is_some_and(|&d| stop_ns - d < s_ns(MISSED_STOP_RODE_S));
     let departed_between = departures[departures.partition_point(|&d| d <= stop_ns)..]
         .first()
         .is_some_and(|&d| d < departure);
-    (walked >= MISSED_STOP_WALK_WINDOWS && !found && !departed_between).then_some(
+    (walked >= MISSED_STOP_WALK_WINDOWS && !found && !just_left && !departed_between).then_some(
         train_stops::Stop {
             t_ns: stop_ns,
             score: MISSED_STOP_SCORE,
@@ -6688,12 +6703,21 @@ mod tests {
         assert!(r[0].rider_left());
         // Not when the stop was found, nor for a short walk along the train.
         assert_eq!(missed_stop(&w, &[stop(90)], &[30 * S], &[], 210 * S), None);
+        // Nor for a walk along a train just leaving.
+        assert_eq!(missed_stop(&w, &[], &[85 * S], &[], 210 * S), None);
         // Nor walking into the station to board: no ride before the walk, or a stop after the last departure.
         assert_eq!(missed_stop(&w, &[], &[], &[], 210 * S), None);
         // Unless GNSS had it riding a minute before at most.
         assert_eq!(missed_stop(&w, &[], &[], &[80 * S], 210 * S), Some(found));
         assert_eq!(missed_stop(&w, &[], &[], &[30 * S], 210 * S), None);
         assert_eq!(missed_stop(&w, &[stop(50)], &[30 * S], &[], 210 * S), None);
+        // But that departure's pull ending, the phone shaking on, wasn't one.
+        let mut shaking = stop(45);
+        shaking.0.moving = true;
+        assert_eq!(
+            missed_stop(&w, &[shaking], &[30 * S], &[], 210 * S),
+            Some(found)
+        );
         assert_eq!(
             missed_stop(&windows(0, 300, 104..120), &[], &[30 * S], &[], 210 * S),
             None
