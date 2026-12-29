@@ -34,7 +34,7 @@ use crate::position::{PositionEstimate, PositionInput, smooth};
 use crate::satellites::Satellites;
 use crate::stations::{self, CarType, Station};
 use crate::stops::{self as train_stops, StopDetector};
-use crate::strapdown::{Sample, Strapdown, Velocity};
+use crate::strapdown::{Sample, Stillness, Strapdown, Velocity};
 use crate::subway::SubwayDetector;
 use crate::trips;
 use crate::walking::{Gait, RUN_MAX_MPS, WALK_MAX_MPS, WINDOW_S as WALK_WINDOW_S, WalkingDetector};
@@ -3533,7 +3533,12 @@ impl Fusion {
     /// since the stop before.
     fn stops_by_stillness(&mut self, t_ns: i64) {
         let s_ns = |s: f64| (s * 1e9) as i64;
-        while let Some(&(from, to)) = self.strapdown.stillnesses().front() {
+        while let Some(&Stillness {
+            from_ns: from,
+            to_ns: to,
+            sure,
+        }) = self.strapdown.stillnesses().front()
+        {
             if t_ns < to.max(from + s_ns(LIKELY_DECIDED_BY_S)) + s_ns(DEPART_AFTER_DOORS_S) {
                 return;
             }
@@ -3563,26 +3568,39 @@ impl Fusion {
                 ..steps.partition_point(|&(t, _)| t <= from + s_ns(WALK_WINDOW_S))]
                 .iter()
                 .any(|&(_, steps)| steps);
-            if !self.in_subway_at(from) || found || walked {
-                continue;
-            }
-            // The live speed can miss a whole leg; by now the smoothed one shows it.
-            let rode = fast
-                || self
-                    .strapdown
-                    .smoothed_lately(&self.stands(before))
-                    .iter()
-                    .any(|v| {
-                        v.t_ns > before
-                            && v.t_ns < from
-                            && v.speed_mps > STILL_RODE_SURELY_MPS.max(SURELY_SIGMAS * v.sigma_mps)
-                    });
-            if !rode {
-                continue;
-            }
+            let in_subway = self.in_subway_at(from);
             let station = self
                 .station_at(self.standing_at(from))
                 .map(|s| stations::on_lines(s, &self.riding_lines(from)));
+            // Outside New York, on a train at a station by Android's location, with no GNSS to stop it by:
+            // Philadelphia's trains stand under its roof (Amtrak, Thu Dec 24, 1:42 pm, at 3:06 pm).
+            let under_a_roof = self.context.on_train
+                && self.context.subway.away()
+                && station.is_some()
+                && !self.measured_between(from, to);
+            if !(in_subway && sure || under_a_roof) || found || walked {
+                continue;
+            }
+            let speeds = self.strapdown.smoothed_lately(&self.stands(before));
+            // The live speed can miss a whole leg; by now the smoothed one shows it.
+            let rode = fast
+                || speeds.iter().any(|v| {
+                    v.t_ns > before
+                        && v.t_ns < from
+                        && v.speed_mps > STILL_RODE_SURELY_MPS.max(SURELY_SIGMAS * v.sigma_mps)
+                });
+            if !rode {
+                continue;
+            }
+            // One only likely still can take in the end of the braking: it stood from when the speed says.
+            let from = if sure {
+                from
+            } else {
+                speeds
+                    .iter()
+                    .find(|v| v.t_ns >= from && v.t_ns <= to && v.speed_mps < STOOD_MPS)
+                    .map_or(from, |v| v.t_ns)
+            };
             let stop = train_stops::Stop {
                 t_ns: from,
                 score: MISSED_STOP_SCORE,
@@ -3596,9 +3614,9 @@ impl Fusion {
             match self.stop_put_near(from) {
                 Some(k) => {
                     let named = self.train_stops[k].1;
-                    self.train_stops[k] = (stop, station.or(named), true);
+                    self.train_stops[k] = (stop, station.or(named), in_subway);
                 }
-                None => self.train_stops.push((stop, station, true)),
+                None => self.train_stops.push((stop, station, in_subway)),
             }
         }
     }
@@ -3861,6 +3879,12 @@ impl Fusion {
         let first = self.moving_fixes.partition_point(|&at| at < from);
         let after = self.moving_fixes.partition_point(|&at| at <= to);
         after > first + 1
+    }
+
+    /// Whether GNSS measured the speed between these times.
+    fn measured_between(&self, from: i64, to: i64) -> bool {
+        let i = self.measured.partition_point(|&at| at < from);
+        self.measured.get(i).is_some_and(|&at| at <= to)
     }
 
     /// Whether a lurch at `t_ns` comes within [`LIKELY_AFTER_DEPARTURE_S`] after the last departure found.

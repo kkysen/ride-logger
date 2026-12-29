@@ -43,6 +43,9 @@ const PACE_STEPS: usize = 5;
 const STILL_ON: f64 = 1.0;
 const STILL_SURE: f64 = 4.0;
 const STILL_SURE_STEPS: usize = 20;
+/// Or likely still, if it's over [`STILL_ON`] for this long (s): the rider getting up kept it from being sure
+/// for 21 s at Philadelphia (Amtrak, Thu Dec 24, 1:42 pm, at 3:06 pm).
+const STILL_LONG_NS: i64 = 15_000_000_000;
 /// GNSS reads up to this (m/s) on a standing train, beyond its sigmas.
 const MOVING_MPS: f64 = 2.0;
 /// A stand less surprising (as a chi-squared) than this isn't checked against the rest of the ride.
@@ -52,6 +55,25 @@ const STILL_MPS: f64 = 1.0;
 const STILL_SHARE: f64 = 1.0 / STILL_STEPS as f64;
 /// How many steps (a second's) must stray from a stand's force for the train to have left.
 const LEAVING: usize = 5;
+
+/// A time the phone stood still, as on a standing train.
+#[derive(Clone, Copy, Debug)]
+pub struct Stillness {
+    pub from_ns: i64,
+    /// When it was still for long enough to tell.
+    pub to_ns: i64,
+    /// Whether it surely was, not only likely (see [`STILL_LONG_NS`]).
+    pub sure: bool,
+}
+
+/// A stillness still going on.
+#[derive(Clone, Copy, Debug)]
+struct Stilling {
+    from_ns: i64,
+    sure_steps: usize,
+    /// Whether it was already told of as likely.
+    long: bool,
+}
 
 /// The filter's noises, in SI units.
 #[derive(Clone, Copy, Debug)]
@@ -357,8 +379,8 @@ pub struct Strapdown {
     live: Live,
     /// Times the phone stood still (see [`Self::stillnesses`]), and the one still going on:
     /// since when, and how many steps were surely still.
-    stillnesses: VecDeque<(i64, i64)>,
-    stilling: Option<(i64, usize)>,
+    stillnesses: VecDeque<Stillness>,
+    stilling: Option<Stilling>,
 }
 
 /// The filter as of the latest step, for the live speed.
@@ -509,14 +531,28 @@ impl Strapdown {
         let (step, first) = (self.steps[n - 1], self.steps[n - STILL_STEPS]);
         if step.still > STILL_ON {
             let from = first.t_ns - (first.dt * 1e9) as i64;
-            let (from, mut steps) = self.stilling.unwrap_or((from, 0));
-            steps += usize::from(step.still >= STILL_SURE);
-            self.stilling = Some((from, steps));
-            if steps == STILL_SURE_STEPS && step.still >= STILL_SURE {
+            let mut stilling = self.stilling.unwrap_or(Stilling {
+                from_ns: from,
+                sure_steps: 0,
+                long: false,
+            });
+            let sure = step.still >= STILL_SURE;
+            stilling.sure_steps += usize::from(sure);
+            let surely = sure && stilling.sure_steps == STILL_SURE_STEPS;
+            let long = !stilling.long
+                && stilling.sure_steps < STILL_SURE_STEPS
+                && step.t_ns - stilling.from_ns >= STILL_LONG_NS;
+            stilling.long |= long;
+            self.stilling = Some(stilling);
+            if surely || long {
                 // The first window can hold the end of the braking: it stood from when the force settled.
-                let mut stand = Stand::new(from, step.t_ns);
+                let mut stand = Stand::new(stilling.from_ns, step.t_ns);
                 self.trim(&mut stand);
-                self.stillnesses.push_back((stand.from_ns, step.t_ns));
+                self.stillnesses.push_back(Stillness {
+                    from_ns: stand.from_ns,
+                    to_ns: step.t_ns,
+                    sure: surely,
+                });
             }
         } else {
             self.stilling = None;
@@ -524,8 +560,8 @@ impl Strapdown {
     }
 
     /// The times the phone stood still as on a standing train, from the first not yet taken:
-    /// since when, and when that was sure.
-    pub fn stillnesses(&self) -> &VecDeque<(i64, i64)> {
+    /// since when, and when that was sure, or likely (one likely can come again as sure).
+    pub fn stillnesses(&self) -> &VecDeque<Stillness> {
         &self.stillnesses
     }
 
