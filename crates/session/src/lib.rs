@@ -11,6 +11,7 @@ pub mod recompress;
 pub mod sensor_columns;
 pub mod track;
 pub mod transit;
+pub mod video;
 pub mod write;
 
 /// GTFS-realtime as the MTA's subway feeds use it (`proto/gtfs_realtime.proto`), for the `transit` stream.

@@ -242,6 +242,11 @@ fn summary(session: &Session, problems: &mut Problems) {
             problems.errors.push(format!("{label}: {e:#}"));
         }
     }
+    if let Err(e) = video_summary(session, problems) {
+        problems
+            .errors
+            .push(format!("{}: video clips: {e:#}", info.session_id));
+    }
     // Stream files on disk that `session.pb` doesn't list, e.g. from a newer app version.
     let listed: std::collections::HashSet<_> = info
         .streams
@@ -355,6 +360,40 @@ fn record_summary(
     }
     for (kind, n) in counts {
         println!("  {n} {kind}");
+    }
+    Ok(())
+}
+
+fn video_summary(session: &Session, problems: &mut Problems) -> anyhow::Result<()> {
+    for clip in ride_session::video::clips(session)? {
+        let label = format!("{}/{}", session.info.session_id, clip.start.file);
+        let duration_s = match (clip.frames.first(), clip.frames.last()) {
+            (Some(a), Some(b)) => (b.elapsed_realtime_ns - a.elapsed_realtime_ns) as f64 * 1e-9,
+            _ => 0.0,
+        };
+        println!(
+            "{}: {} {}x{}, {} frames in {duration_s:.1} s, {} bytes, {}",
+            clip.start.file,
+            clip.start.mime_type,
+            clip.start.width,
+            clip.start.height,
+            clip.frames.len(),
+            clip.file_bytes,
+            clip.end
+                .as_ref()
+                .map_or("cut off", |e| e.reason().as_str_name()),
+        );
+        if clip.missing_frames > 0 {
+            problems.warnings.push(format!(
+                "{label}: {} frames aren't in the file",
+                clip.missing_frames
+            ));
+        }
+        if clip.matches_recorded_hash(session)? == Some(false) {
+            problems
+                .errors
+                .push(format!("{label}: differs from the SHA-256 recorded"));
+        }
     }
     Ok(())
 }
@@ -490,6 +529,9 @@ fn payload_name(payload: Option<&Payload>) -> &'static str {
         Some(Payload::WalletNotification(_)) => "wallet_notification",
         Some(Payload::GtfsRealtime(_)) => "gtfs_realtime",
         Some(Payload::TimeZoneChange(_)) => "time_zone_change",
+        Some(Payload::VideoClipStart(_)) => "video_clip_start",
+        Some(Payload::VideoFrames(_)) => "video_frames",
+        Some(Payload::VideoClipEnd(_)) => "video_clip_end",
     }
 }
 

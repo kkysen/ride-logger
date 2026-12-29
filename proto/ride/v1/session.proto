@@ -10,6 +10,7 @@
 //   Post-ride recompression may instead write a sensor stream as a zstd skippable frame holding
 //   `ride.sensor-columns.v1`, then one zstd frame of columns that decode to the same chunks byte for byte
 //   (`crates/session/src/sensor_columns.rs`).
+// - `clip-<n>.h265` or `clip-<n>.h264` for each video clip filmed, described in the `camera` stream (`VideoClipStart`).
 //
 // Length-delimited means a varint byte length followed by the message, as in `writeDelimitedTo`.
 // All values are stored bit-exactly: decoding must return exactly what Android delivered.
@@ -176,7 +177,111 @@ message Record {
     WalletNotification wallet_notification = 18;
     GtfsRealtimeFeed gtfs_realtime = 19;
     TimeZoneChange time_zone_change = 20;
+    VideoClipStart video_clip_start = 21;
+    VideoFrames video_frames = 22;
+    VideoClipEnd video_clip_end = 23;
   }
+}
+
+// A video clip filmed out the window during the ride, in the `camera` stream, which exists only if a clip was filmed.
+// Clips are labels to calibrate the speed with, like `ManualEvent`: nothing live uses them. They have no sound.
+//
+// The video is beside the streams, in `VideoClipStart.file`: the encoder's output as it came, a raw Annex B
+// H.265 or H.264 stream. It needs no index, so a clip cut off by a crash plays up to the cut.
+// It has no times of its own: those are in the clip's `VideoFrames`.
+message VideoClipStart {
+  // Counts from 1 in each session.
+  int32 clip = 1;
+  // The file's name in the session's directory, e.g. "clip-1.h265".
+  string file = 2;
+  // `MediaFormat` MIME type: "video/hevc" or "video/avc".
+  string mime_type = 3;
+  string encoder = 4;
+  int32 width = 5;
+  int32 height = 6;
+  // As asked for; the frames' own times say what was delivered.
+  int32 frame_rate = 7;
+  int32 bit_rate = 8;
+  string camera_id = 9;
+  // `SENSOR_INFO_TIMESTAMP_SOURCE`, which says what clock the frames' sensor timestamps are on:
+  // `REALTIME` (1) is `elapsedRealtimeNanos`, as everywhere else in the session.
+  // `UNKNOWN` (0) is roughly `System.nanoTime()`, which stops in deep sleep; `ClockReading`s convert it.
+  int32 timestamp_source = 10;
+  // `SENSOR_ORIENTATION`: how far to turn the video clockwise for it to be upright with the phone upright.
+  int32 sensor_orientation_degrees = 11;
+  // `Display.getRotation()`, in degrees.
+  int32 display_rotation_degrees = 12;
+  // `LENS_INFO_AVAILABLE_FOCAL_LENGTHS[0]` and `SENSOR_INFO_PHYSICAL_SIZE`; 0 if not given.
+  float focal_length_mm = 13;
+  float sensor_width_mm = 14;
+  float sensor_height_mm = 15;
+  // Whether the phone lets the app set the exposure and ISO. If not, Android chose them.
+  bool manual_exposure = 16;
+}
+
+// What came from the camera and the encoder since the last one, about every half second.
+// `frames` and `captures` are separate because the encoder is behind the camera, and may drop a frame:
+// a frame's capture is the one whose `sensor_timestamp_ns / 1000` is its `presentation_time_us`.
+message VideoFrames {
+  int32 clip = 1;
+  repeated VideoFrame frames = 2;
+  repeated FrameCapture captures = 3;
+  repeated ClockReading clocks = 4;
+}
+
+// One encoded frame: where it is in the clip's file. Bytes before the first are the codec's parameter sets.
+message VideoFrame {
+  // `MediaCodec.BufferInfo.presentationTimeUs`.
+  int64 presentation_time_us = 1;
+  int64 offset = 2;
+  int32 size = 3;
+  bool key_frame = 4;
+}
+
+// How the camera took a frame (`TotalCaptureResult`). Unset where the phone doesn't say.
+message FrameCapture {
+  // `SENSOR_TIMESTAMP`: when the first row started its exposure, on the clock `timestamp_source` names.
+  int64 sensor_timestamp_ns = 1;
+  optional int64 exposure_time_ns = 2;
+  // `SENSOR_SENSITIVITY`.
+  optional int32 iso = 3;
+  // `SENSOR_ROLLING_SHUTTER_SKEW`: from the first row's exposure starting to the last one's.
+  optional int64 rolling_shutter_skew_ns = 4;
+  // `LENS_FOCUS_DISTANCE`: 0 is infinity.
+  optional float focus_distance_diopters = 5;
+  // `CONTROL_AE_MODE`, `CONTROL_AF_MODE`, `LENS_OPTICAL_STABILIZATION_MODE`, and `CONTROL_VIDEO_STABILIZATION_MODE`: 0 is off.
+  optional int32 ae_mode = 6;
+  optional int32 af_mode = 7;
+  optional int32 optical_stabilization_mode = 8;
+  optional int32 video_stabilization_mode = 9;
+}
+
+// Both clocks read together.
+message ClockReading {
+  // `System.nanoTime()`.
+  int64 monotonic_ns = 1;
+  // `SystemClock.elapsedRealtimeNanos()`.
+  int64 elapsed_realtime_ns = 2;
+}
+
+// Missing if the app or the phone stopped during the clip.
+message VideoClipEnd {
+  enum Reason {
+    REASON_UNSPECIFIED = 0;
+    // The rider pressed stop.
+    REASON_STOPPED = 1;
+    // The rider left the recording screen or closed the camera.
+    REASON_LEFT_SCREEN = 2;
+    REASON_RIDE_ENDED = 3;
+    REASON_LOW_STORAGE = 4;
+    // The camera, the encoder, or writing the file failed; a `RecorderError` says how.
+    REASON_FAILED = 5;
+  }
+  int32 clip = 1;
+  Reason reason = 2;
+  // The file's size, and the SHA-256 of what was written, to check copies of it.
+  int64 bytes = 3;
+  bytes sha256 = 4;
 }
 
 // The phone's time zone changed during the ride (`Intent.ACTION_TIMEZONE_CHANGED`), in the `events` stream:
