@@ -5076,7 +5076,12 @@ impl Fusion {
             else {
                 continue;
             };
-            if !in_subway && (b.sigma_mps > STRAP_ELSEWHERE_MPS || self.on_foot_at(t)) {
+            // Or surer than the other estimate and well below it: that drifted to 110 mph on a platform and on foot,
+            // with no GNSS (Mon Oct 26, 11:10 am). Being surer isn't enough: with GNSS hidden on elevated lines,
+            // it made the speed's rms error 3.2 mph, from 2.6.
+            let drifted = b.sigma_mps <= s.sigma_mps && s.speed_mps > b.speed_mps + b.sigma_mps;
+            let confident = b.sigma_mps <= STRAP_ELSEWHERE_MPS || drifted;
+            if !in_subway && (!confident || self.on_foot_at(t)) {
                 continue;
             }
             let f = (t - a.t_ns) as f64 / (b.t_ns - a.t_ns).max(1) as f64;
