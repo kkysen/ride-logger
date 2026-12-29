@@ -4,7 +4,7 @@
 
 use crate::fusion::{SmoothedSpeed, StopRecord};
 use crate::position::PositionEstimate;
-use crate::stations::{Station, meters, same_complex};
+use crate::stations::{COMPLEX_M, Station, meters, same_complex};
 use crate::track::{
     Along, Joined, Leg, Shape, Track, ahead, anchor, legs, nearest_on, shapes, slice,
 };
@@ -32,8 +32,6 @@ const DETOUR: (f64, f64) = (2.5, 500.0);
 /// (Thu Dec 24, 1:37 pm). Only one place, as it jumps about once moving.
 const NETWORK_M: f64 = 100.0;
 const NETWORK_STAYS_S: f64 = 20.0;
-/// Two lines meet where their stops are within this (m).
-const TRANSFER_M: f64 = 150.0;
 
 /// Where the rider was from one time to another: at a station, by Android's location, or a good fix.
 #[derive(Clone, Copy, Debug)]
@@ -401,7 +399,8 @@ fn track_between(a: &Place, b: &Place) -> Option<Track> {
     if both_fixes {
         return None;
     }
-    // With a change of trains between, where no stop was found (or not its station).
+    // With a change of trains between, where no stop was found (or not its station):
+    // the L's 6 Av and the 1's 14 St are 292 m apart (Sat Oct 24, 12:33 am).
     let mut best: Option<(f64, &Shape, On, On, &Shape, On, On)> = None;
     for &(s1, p) in &from {
         for &(s2, q) in &to {
@@ -415,7 +414,7 @@ fn track_between(a: &Place, b: &Place) -> Option<Track> {
                     let y = (0.0, j, s2.points[j]);
                     let walk = meters(x.2, y.2);
                     let cost = first + walk + along(s2, &y, &q) + 3.0 * (p.0 + q.0);
-                    if walk <= TRANSFER_M && cost <= limit && best.is_none_or(|b| cost < b.0) {
+                    if walk <= COMPLEX_M && cost <= limit && best.is_none_or(|b| cost < b.0) {
                         best = Some((cost, s1, p, x, s2, y, q));
                     }
                 }
@@ -563,6 +562,21 @@ mod tests {
         );
         let path = joined(500, &[stop(a, 0, 10), stop(b, 490, 500)], &[]);
         assert_follows(&path, &["L".into(), "4".into(), "5".into(), "6".into()]);
+    }
+
+    #[test]
+    fn a_change_of_trains_can_be_a_long_walk() {
+        // The L to the 1, along 14 St from 6 Av to 7 Av, no stop found at either.
+        let (a, b) = (station("14 St-Union Sq", "L"), station("18 St", "1"));
+        let path = joined(500, &[stop(a, 0, 10), stop(b, 490, 500)], &[]);
+        for (name, line) in [("6 Av", "L"), ("14 St", "1")] {
+            let s = station(name, line);
+            let nearest = path
+                .iter()
+                .map(|&p| meters(p, (s.lat, s.lon)))
+                .fold(f64::MAX, f64::min);
+            assert!(nearest < 40.0, "{nearest} m from {name}");
+        }
     }
 
     #[test]
