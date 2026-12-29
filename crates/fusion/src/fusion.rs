@@ -360,6 +360,15 @@ const LEFT_RUNNING_SIGMAS: f64 = 3.0;
 const STRAP_GNSS_SIGMA_MPS: f64 = 0.3;
 const STRAP_WALK_MPS: (f64, f64) = (1.4, 0.8);
 const STRAP_GNSS_NEAR_S: f64 = 0.9;
+/// A GNSS speed of the first sigma (m/s) or surer makes the speed near it GNSS's, and one of the second or worse
+/// leaves it the strapdown filter's, which weighed it already: a fix with no speed, or one 3 m/s unsure,
+/// used to show the other estimate there for a second, several m/s off (Tue Nov 17, 12:15 am).
+/// A single limit switches each time the sigma crosses it, which is as bad.
+const STRAP_GNSS_SURE_MPS: (f64, f64) = (1.0, 2.5);
+/// How fast (m/s^2) a train's speed changes at most, so how far the speed can be from GNSS's near it.
+const STRAP_GNSS_REACH_MPS2: f64 = 3.0;
+/// How long (s) one estimate takes to give way to the other: 1.5 left a fifth more jumps over 2.5 m/s in a second.
+const STRAP_HANDOVER_S: f64 = 3.0;
 const STRAP_EVERY_NS: i64 = 15_000_000_000;
 /// Out of the subway, how well (m/s) the strapdown filter must know a speed for it to be used without GNSS.
 const STRAP_ELSEWHERE_MPS: f64 = 2.5;
@@ -962,6 +971,8 @@ pub struct Fusion {
     /// The times of settled GNSS measurements (fixes and own velocities) in the window,
     /// and the newest one the latest smoothing included.
     measured: VecDeque<i64>,
+    /// The GNSS speeds taken (see [`Fusion::overlay_strapped`]).
+    gnss_speeds: VecDeque<Velocity>,
     measured_ns: Option<i64>,
     smoothed_measured_ns: Option<i64>,
     /// The distance (m) covered by the frozen values (trapezoidally), from the first one's time
@@ -1130,6 +1141,7 @@ impl Fusion {
             frozen: Vec::new(),
             next_smooth_ns: None,
             measured: VecDeque::new(),
+            gnss_speeds: VecDeque::new(),
             measured_ns: None,
             smoothed_measured_ns: None,
             frozen_distance: Distance::default(),
@@ -4233,6 +4245,11 @@ impl Fusion {
                 {
                     self.strapdown
                         .on_speed(t_ns, v, sigma.max(STRAP_GNSS_SIGMA_MPS));
+                    self.gnss_speeds.push_back(Velocity {
+                        t_ns,
+                        speed_mps: v,
+                        sigma_mps: sigma,
+                    });
                 }
             }
             _ => {}
@@ -4600,6 +4617,9 @@ impl Fusion {
             }
             while self.measured.len() > 1 && self.measured[1] <= oldest {
                 self.measured.pop_front();
+            }
+            while self.gnss_speeds.len() > 1 && self.gnss_speeds[1].t_ns <= oldest {
+                self.gnss_speeds.pop_front();
             }
         }
     }
@@ -5098,40 +5118,110 @@ impl Fusion {
             .is_some_and(|&(at, _)| at <= t + GAP_STEP_WINDOW_NS)
     }
 
-    /// Uses the inertial speed away from GNSS, outside the subway only when confident.
+    /// The inertial speed takes over from the measured one away from sure GNSS speeds, outside the subway only when
+    /// confident. They can be several m/s apart, so the difference where the measured one was last used
+    /// (or is next) fades over [`STRAP_HANDOVER_S`]. Not a blend with the measured speed there: without GNSS
+    /// it can have drifted seconds away.
     fn overlay_strapped(&self, out: &mut [SmoothedSpeed]) {
         let kept = self.strapped.borrow();
         let near = (STRAP_GNSS_NEAR_S * 1e9) as i64;
-        for s in out {
-            let t = s.elapsed_realtime_ns;
-            let m = self.measured.partition_point(|&m| m < t);
-            let gnss = [m.checked_sub(1), Some(m)]
-                .into_iter()
-                .flatten()
-                .filter_map(|i| self.measured.get(i))
-                .any(|&m| (m - t).abs() < near);
-            if gnss {
-                continue;
+        let strapped: Vec<Option<Velocity>> =
+            out.iter().map(|s| self.strapped_at(&kept, s)).collect();
+        let own: Vec<Correction> = out
+            .iter()
+            .zip(&strapped)
+            .map(|(s, strapped)| {
+                let t = s.elapsed_realtime_ns;
+                let Some(v) = strapped else {
+                    return Correction {
+                        share: 1.0,
+                        ..Correction::default()
+                    };
+                };
+                let share = if self.strapped_usable(s, v) {
+                    let from = self.gnss_speeds.partition_point(|g| g.t_ns <= t - near);
+                    self.gnss_speeds
+                        .range(from..)
+                        .take_while(|g| g.t_ns < t + near)
+                        .filter(|g| follows(s, g, v))
+                        .map(|g| gnss_share(g.sigma_mps))
+                        .fold(0.0, f64::max)
+                } else {
+                    1.0
+                };
+                Correction {
+                    share,
+                    speed_mps: s.speed_mps - v.speed_mps,
+                    sigma_mps: s.sigma_mps - v.sigma_mps,
+                }
+            })
+            .collect();
+        let times: Vec<i64> = out.iter().map(|s| s.elapsed_realtime_ns).collect();
+        let carry = |from: usize, to: usize, carried: &mut [Correction]| {
+            let faded = times[from].abs_diff(times[to]) as f64 * 1e-9 / STRAP_HANDOVER_S;
+            let share = carried[from].share - faded;
+            if share > carried[to].share {
+                carried[to] = Correction {
+                    share,
+                    ..carried[from]
+                };
             }
-            let in_subway = self.in_subway_at(t);
-            let i = kept.partition_point(|v| v.t_ns < t);
-            let (Some(a), Some(b)) = (i.checked_sub(1).and_then(|i| kept.get(i)), kept.get(i))
-            else {
+        };
+        let (mut before, mut after) = (own.clone(), own.clone());
+        for i in 1..own.len() {
+            carry(i - 1, i, &mut before);
+        }
+        for i in (1..own.len()).rev() {
+            carry(i, i - 1, &mut after);
+        }
+        for (i, (s, strapped)) in out.iter_mut().zip(&strapped).enumerate() {
+            let Some(v) = strapped.filter(|_| own[i].share < 1.0) else {
                 continue;
             };
-            // Or surer than the other estimate and well below it: that drifted to 110 mph on a platform and on foot,
-            // with no GNSS (Mon Oct 26, 11:10 am). Being surer isn't enough: with GNSS hidden on elevated lines,
-            // it made the speed's rms error 3.2 mph, from 2.6.
-            let drifted = b.sigma_mps <= s.sigma_mps && s.speed_mps > b.speed_mps + b.sigma_mps;
-            let confident = b.sigma_mps <= STRAP_ELSEWHERE_MPS || drifted;
-            if !in_subway && (!confident || self.on_foot_at(t)) {
-                continue;
-            }
-            let f = (t - a.t_ns) as f64 / (b.t_ns - a.t_ns).max(1) as f64;
-            let limit = self.context.limit_for(in_subway).unwrap_or(f64::MAX);
-            s.speed_mps = (a.speed_mps + (b.speed_mps - a.speed_mps) * f).min(limit);
-            s.sigma_mps = a.sigma_mps + (b.sigma_mps - a.sigma_mps) * f;
+            let (a, b) = (before[i], after[i]);
+            // Between two within reach, from the one's to the other's: where their shares add up to over 1,
+            // the inertial speed has none, however far off it is (20 m/s, Thu Dec 24, 1:42 pm).
+            let total = if a.share == own[i].share && b.share == own[i].share {
+                2.0
+            } else {
+                (a.share + b.share).max(1.0)
+            };
+            let both = |x: f64, y: f64| (x * a.share + y * b.share) / total;
+            // Up to the inertial speed itself unless GNSS says so here, so a stand stays at 0.
+            let most = v.speed_mps.max((own[i].speed_mps * own[i].share).abs());
+            s.speed_mps =
+                (v.speed_mps + both(a.speed_mps, b.speed_mps).clamp(-most, most)).max(0.0);
+            s.sigma_mps = v.sigma_mps + both(a.sigma_mps, b.sigma_mps);
         }
+    }
+
+    /// The inertial speed at `s`, if there is one.
+    fn strapped_at(&self, kept: &[Velocity], s: &SmoothedSpeed) -> Option<Velocity> {
+        let t = s.elapsed_realtime_ns;
+        let i = kept.partition_point(|v| v.t_ns < t);
+        let (a, b) = (kept.get(i.checked_sub(1)?)?, kept.get(i)?);
+        let f = (t - a.t_ns) as f64 / (b.t_ns - a.t_ns).max(1) as f64;
+        let limit = self
+            .context
+            .limit_for(self.in_subway_at(t))
+            .unwrap_or(f64::MAX);
+        Some(Velocity {
+            t_ns: t,
+            speed_mps: (a.speed_mps + (b.speed_mps - a.speed_mps) * f).min(limit),
+            sigma_mps: a.sigma_mps + (b.sigma_mps - a.sigma_mps) * f,
+        })
+    }
+
+    /// Whether the inertial speed `v` can be used at `s`, instead of `s`'s.
+    fn strapped_usable(&self, s: &SmoothedSpeed, v: &Velocity) -> bool {
+        if self.in_subway_at(v.t_ns) {
+            return true;
+        }
+        // Or surer than the other estimate and well below it: that drifted to 110 mph on a platform and on foot,
+        // with no GNSS (Mon Oct 26, 11:10 am). Being surer isn't enough: with GNSS hidden on elevated lines,
+        // it made the speed's rms error 3.2 mph, from 2.6.
+        let drifted = v.sigma_mps <= s.sigma_mps && s.speed_mps > v.speed_mps + v.sigma_mps;
+        (v.sigma_mps <= STRAP_ELSEWHERE_MPS || drifted) && !self.on_foot_at(v.t_ns)
     }
 
     /// The window's speeds since the last GNSS, from [`Self::strapdown`], without the backward pass:
@@ -5212,6 +5302,31 @@ impl BackwardPass {
                 .collect(),
         }
     }
+}
+
+/// The measured speed less the inertial one, and how much of it to add to that (see [`Fusion::overlay_strapped`]).
+#[derive(Clone, Copy, Debug, Default)]
+struct Correction {
+    share: f64,
+    speed_mps: f64,
+    sigma_mps: f64,
+}
+
+/// Whether the measured speed `s` is that of the GNSS speed `g` near it, and not one it contradicts,
+/// as when the pass from the other side is sure the train stands: within what a train's speed changes by then,
+/// or nearer to it than the inertial speed `v`.
+fn follows(s: &SmoothedSpeed, g: &Velocity, v: &Velocity) -> bool {
+    let dt = s.elapsed_realtime_ns.abs_diff(g.t_ns) as f64 * 1e-9;
+    let off = (s.speed_mps - g.speed_mps).abs();
+    off <= STRAP_GNSS_REACH_MPS2 * dt + 3.0 * g.sigma_mps
+        || off <= (v.speed_mps - g.speed_mps).abs()
+}
+
+/// The measured speed's share of the smoothed one near a GNSS speed of this `sigma` (m/s)
+/// (see [`STRAP_GNSS_SURE_MPS`]).
+fn gnss_share(sigma: f64) -> f64 {
+    let (sure, unsure) = STRAP_GNSS_SURE_MPS;
+    ((unsure - sigma) / (unsure - sure)).clamp(0.0, 1.0)
 }
 
 /// Half the span (ns) each smoothed acceleration is the shown speed's slope over (see [`accel_from_speeds`]):
@@ -5931,6 +6046,62 @@ mod tests {
         assert_eq!(speeds(&fusion), [27.0; 3]);
         fusion.set_max_speed(Some(15.0));
         assert_eq!(speeds(&fusion), [15.0; 3]);
+    }
+
+    #[test]
+    fn only_sure_gnss_takes_the_speed_from_the_inertial_one_and_gradually() {
+        let mut fusion = Fusion::new();
+        fusion.subway_changes = vec![(0, true)];
+        *fusion.strapped.borrow_mut() = (0..=21)
+            .map(|second| Velocity {
+                t_ns: second * 1_000_000_000,
+                speed_mps: 10.0,
+                sigma_mps: 0.5,
+            })
+            .collect();
+        let speeds = |f: &Fusion| {
+            let mut out: Vec<_> = (1..=20).map(|t| smoothed_at(t, 16.0)).collect();
+            f.overlay_strapped(&mut out);
+            out.iter().map(|s| s.speed_mps).collect::<Vec<_>>()
+        };
+        // A fix with no speed, and one with an unsure speed.
+        fusion.measured = VecDeque::from([5_000_000_000, 10_000_000_000]);
+        let gnss = |speed_mps: f64, sigma_mps: f64| {
+            VecDeque::from([Velocity {
+                t_ns: 10_000_000_000,
+                speed_mps,
+                sigma_mps,
+            }])
+        };
+        fusion.gnss_speeds = gnss(16.0, 3.0);
+        assert_eq!(speeds(&fusion), [10.0; 20]);
+        // A sure one that the measured speed contradicts.
+        fusion.gnss_speeds = gnss(11.0, 0.5);
+        assert_eq!(speeds(&fusion), [10.0; 20]);
+        fusion.gnss_speeds = gnss(16.0, 0.5);
+        let near = speeds(&fusion);
+        assert_eq!(near[9], 16.0);
+        assert_eq!([near[6], near[12]], [10.0; 2]);
+        let most = near.windows(2).map(|w| (w[1] - w[0]).abs());
+        assert!(most.fold(0.0, f64::max) < 2.0 + 1e-9, "{near:?}");
+        // Between two sure ones 3 s apart, the inertial speed isn't used.
+        let mut two = gnss(16.0, 0.5);
+        two.push_back(Velocity {
+            t_ns: 13_000_000_000,
+            ..two[0]
+        });
+        let one = std::mem::replace(&mut fusion.gnss_speeds, two);
+        assert!(
+            speeds(&fusion)[9..13]
+                .iter()
+                .all(|v| (v - 16.0).abs() < 1e-9)
+        );
+        fusion.gnss_speeds = one;
+        // Standing by the inertial speed, only the GNSS speed itself shows otherwise.
+        for v in fusion.strapped.borrow_mut().iter_mut().skip(12) {
+            v.speed_mps = 0.0;
+        }
+        assert_eq!(speeds(&fusion)[11..], [0.0; 9]);
     }
 
     #[test]
