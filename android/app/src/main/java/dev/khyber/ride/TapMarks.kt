@@ -60,10 +60,12 @@ fun placeTaps(taps: List<TapMark>, path: List<LiveTrack.Point>): List<Pair<TapMa
     )
     return taps.zip(at).mapNotNull { (tap, p) ->
         p?.let {
+            val next = part[part.firstIndexAtOrAfter(tap.ns) { point -> point.elapsedRealtimeNs }]
+            if (next.startsSegment && next.elapsedRealtimeNs != tap.ns) return@mapNotNull null
             tap to LiveTrack.Point(
                 tap.ns, tap.unixMs, it.lat, it.lon,
                 fusedSpeedMps = null, gpsSpeedMps = null, gpsSpeedAccuracyMps = null, accuracyM = null,
-                startsSegment = false, smoothedSpeedMps = null, smoothedAccelMps2 = null,
+                startsSegment = false, smoothedSpeedMps = null, smoothedAccelMps2 = null, estimated = next.estimated,
             )
         }
     }

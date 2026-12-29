@@ -181,7 +181,16 @@ private fun RunRow(run: RideRun, fastest: Boolean, onShow: (Long) -> Unit) {
 /** Where between two stations a time was, as `0.4 mi after Court Sq, 0.9 mi before Queensboro Plaza`. */
 internal fun RideReplay.whereabouts(ns: Long): String? {
     val run = stats?.runs?.firstOrNull { ns in it.fromNs..it.toNs } ?: return null
-    fun gone(t: Long) = positions.getOrNull(positions.firstIndexAtOrAfter(t) { it.elapsedRealtimeNs })?.distanceM
+    fun gone(t: Long): Double? {
+        val i = positions.firstIndexAtOrAfter(t) { it.elapsedRealtimeNs }
+        val b = positions.getOrNull(i) ?: return null
+        if (t == b.elapsedRealtimeNs) return b.distanceM
+        val a = positions.getOrNull(i - 1) ?: return null
+        val span = b.elapsedRealtimeNs - a.elapsedRealtimeNs
+        if (span > LiveTrack.maxGapNs) return null
+        val fraction = (t - a.elapsedRealtimeNs).toDouble() / span
+        return a.distanceM + fraction * (b.distanceM - a.distanceM)
+    }
     val from = gone(run.fromNs) ?: return null
     val here = gone(ns) ?: return null
     val to = gone(run.toNs) ?: return null

@@ -110,9 +110,15 @@ internal fun selectionAt(
 /** A finger this near (dp) the selected point takes hold of it. */
 internal const val GRAB_DP = 32f
 
-/** Where in a path, in time order, a point of it is. */
-internal fun List<LiveTrack.Point>.indexOfPoint(p: LiveTrack.Point): Int? =
-    firstIndexAtOrAfter(p.elapsedRealtimeNs) { it.elapsedRealtimeNs }.takeIf { getOrNull(it)?.elapsedRealtimeNs == p.elapsedRealtimeNs }
+/** The sample to start dragging from, including for a time between samples picked on the graph. */
+internal fun List<LiveTrack.Point>.indexOfPoint(p: LiveTrack.Point): Int? {
+    val ns = p.elapsedRealtimeNs
+    val i = firstIndexAtOrAfter(ns) { it.elapsedRealtimeNs }
+    val b = getOrNull(i) ?: return null
+    if (b == p) return i
+    if (pointAt(ns) != p) return null
+    return if (ns - this[i - 1].elapsedRealtimeNs < b.elapsedRealtimeNs - ns) i - 1 else i
+}
 
 /**
  * The point a selected one at [index] is dragged to by a finger at the center of [finger]: the nearest,
@@ -130,6 +136,8 @@ internal fun draggedAlong(path: List<LiveTrack.Point>, index: Int, finger: MapCa
         while (true) {
             val a = path[i]
             val b = path.getOrNull(i + step) ?: break
+            val later = if (step > 0) b else a
+            if (later.startsSegment) break
             along += hypot(finger.rightDp(b) - finger.rightDp(a), finger.belowDp(b) - finger.belowDp(a))
             if (along > reach) break
             i += step

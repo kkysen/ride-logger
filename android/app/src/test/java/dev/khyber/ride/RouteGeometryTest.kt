@@ -19,6 +19,29 @@ class RouteGeometryTest {
     }
 
     @Test
+    fun graphSelectionFollowsTheDrawnLineAndKeepsItsTime() {
+        val a = point(0, 40.0, 179.99).copy(smoothedSpeedMps = 5.0, gpsSpeedMps = 4.8)
+        val b = point(2_000_000_000, 40.04, -179.99).copy(smoothedSpeedMps = 9.0, estimated = true)
+        val path = listOf(a, b)
+        val p = path.pointAt(500_000_000)!!
+        assertEquals(500_000_000L, p.elapsedRealtimeNs)
+        assertEquals(500L, p.timeMs)
+        assertEquals(40.01, p.lat, 1e-9)
+        assertEquals(179.995, p.lon, 1e-9)
+        assertEquals(6.0, p.speedMps!!, 1e-9)
+        assertEquals(true, p.estimated)
+        assertNull(p.gpsSpeedMps)
+        assertEquals(0, path.indexOfPoint(p))
+        assertEquals(1, path.indexOfPoint(path.pointAt(1_800_000_000)!!))
+        assertNull(path.pointAt(-1))
+        assertNull(path.pointAt(b.elapsedRealtimeNs + 1))
+        val gap = listOf(a, b.copy(startsSegment = true))
+        assertEquals(gap.last(), gap.pointAt(b.elapsedRealtimeNs))
+        assertNull(gap.pointAt(500_000_000))
+        assertNull(gap.indexOfPoint(p))
+    }
+
+    @Test
     fun fitIncludesEveryLegAndSingleFix() {
         val start = point(1, 40.2, -74.0)
         val end = point(2, 40.1, -73.0)

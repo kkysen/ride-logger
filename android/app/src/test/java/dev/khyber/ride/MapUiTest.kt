@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.assertIsDisplayed
@@ -81,6 +82,60 @@ class MapUiTest {
         ui.runOnIdle { maps.map!!.onSelect(MapSelection(points[70])) }
         ui.onNodeWithContentDescription("Details").performClick()
         ui.onAllNodesWithText("Selected point").assertCountEquals(1)
+    }
+
+    @Test
+    fun aRefreshedReplayKeepsTheTimeAndMovesTheSelection() {
+        val route = mutableStateOf(points)
+        val time = mutableLongStateOf(NO_TIME)
+        val clock = liveClock()
+        ui.setContent {
+            CompositionLocalProvider(LocalRouteMapFactory provides maps) {
+                RideTheme { TrackMapPanel(route.value, false, clock, picked = time) }
+            }
+        }
+        val map = ui.runOnIdle { maps.map!! }
+        ui.runOnIdle { map.onSelect(MapSelection(points[60])) }
+        val newPoint = points[60].copy(lat = 40.85, estimated = true)
+        ui.runOnIdle {
+            assertEquals(points[60], map.frame!!.selected?.point)
+            route.value = points.replacingFrom(60, listOf(newPoint) + points.drop(61))
+        }
+        ui.runOnIdle {
+            assertEquals(newPoint, map.frame!!.selected?.point)
+            assertEquals(newPoint, map.panned)
+            time.longValue = 53_500_000_000L
+        }
+        ui.onNodeWithText("No map location for this time").assertIsDisplayed()
+        ui.runOnIdle {
+            assertNull(map.frame!!.selected)
+            assertEquals(53_500_000_000L, time.longValue)
+        }
+        ui.onNodeWithContentDescription("Clear selected time").performClick()
+        ui.runOnIdle { assertEquals(NO_TIME, time.longValue) }
+    }
+
+    @Test
+    fun compactSelectionStaysDraggableAfterClosingDetails() {
+        val clock = liveClock()
+        ui.setContent {
+            CompositionLocalProvider(LocalRouteMapFactory provides maps) {
+                RideTheme { TrackMapPanel(points, live = true, clock, compact = true) }
+            }
+        }
+        val map = ui.runOnIdle { maps.map!! }
+        ui.runOnIdle { map.onSelect(MapSelection(points[60])) }
+        ui.onNodeWithText("Selected point").assertDoesNotExist()
+        ui.onNodeWithContentDescription("Details").performClick()
+        ui.onNodeWithText("Selected point").assertIsDisplayed()
+        ui.onNodeWithText("Close").performClick()
+        ui.runOnIdle {
+            assertEquals(points[60], map.frame!!.selected?.point)
+            map.onSelect(MapSelection(points[65]))
+        }
+        ui.onNodeWithText(clock.time(points[65].timeMs)).assertIsDisplayed()
+        ui.onNodeWithContentDescription("Close point details").performClick()
+        ui.runOnIdle { assertNull(map.frame!!.selected) }
     }
 
     @Test

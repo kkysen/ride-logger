@@ -261,7 +261,7 @@ internal fun MapLayers(scale: SpeedScale, controls: RideMapState, hasGps: Boolea
         if (!colorByAccel) {
             Text("Dark gray shows parts of your ride where speed isn't available.", style = note, color = muted)
         }
-        Text("Tap the route to inspect", style = MaterialTheme.typography.bodyMedium)
+        Text("Tap the route to select a point, then drag to move it", style = MaterialTheme.typography.bodyMedium)
     }
 }
 
@@ -295,6 +295,39 @@ internal fun StationPopup(station: StationLabel, onClear: () -> Unit) {
 
 private fun speedText(mps: Double?) = mps?.let { "%.1f".format(Units.speed(it)) + " " + Units.speedUnit } ?: "Unknown"
 private fun accelText(mps2: Double?) = mps2?.let { "%+.2f".format(Units.accel(it)) + " " + Units.accelUnit } ?: "Unknown"
+
+@Composable
+internal fun MissingLocation(onClear: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("No map location for this time", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+        RideIconButton(RideIcon.Close, "Clear selected time", onClear)
+    }
+}
+
+/** Leave the route under the finger available for dragging, even on the recording dashboard. */
+@Composable
+internal fun CompactSelection(selected: MapSelection?, clock: RideClock, onDetails: () -> Unit, onClear: () -> Unit) {
+    Surface(
+        Modifier.padding(start = 8.dp, top = 8.dp, end = 64.dp),
+        shape = MaterialTheme.shapes.medium, shadowElevation = 2.dp,
+    ) {
+        if (selected == null) {
+            MissingLocation(onClear)
+        } else {
+            Row(Modifier.padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f, fill = false)) {
+                    Text(
+                        selected.tap?.label ?: speedText(selected.point.speedMps),
+                        style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(clock.time(selected.point.timeMs), style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                }
+                RideIconButton(RideIcon.Info, "Details", onDetails)
+                RideIconButton(RideIcon.Close, "Close point details", onClear)
+            }
+        }
+    }
+}
 
 @Composable
 internal fun PointSummary(
@@ -333,7 +366,7 @@ internal fun PointSummary(
 }
 
 @Composable
-internal fun PointDetails(shown: MapSelection, clock: RideClock, label: String, onDismiss: () -> Unit) {
+internal fun PointDetails(shown: MapSelection, clock: RideClock, label: String, whereabouts: String?, onDismiss: () -> Unit) {
     val p = shown.point
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -341,6 +374,7 @@ internal fun PointDetails(shown: MapSelection, clock: RideClock, label: String, 
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(clock.time(p.timeMs), style = MaterialTheme.typography.titleLarge)
+                if (whereabouts != null) Text(whereabouts)
                 if (shown.tap != null) {
                     Text(shown.tap.label)
                 } else {

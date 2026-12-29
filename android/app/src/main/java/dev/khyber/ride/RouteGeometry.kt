@@ -10,6 +10,27 @@ internal fun latestPoint(points: List<LiveTrack.Point>, legs: List<List<LiveTrac
     return last
 }
 
+/** The sample at [ns], or a point between the two samples of the same segment that bracket it. */
+internal fun List<LiveTrack.Point>.pointAt(ns: Long): LiveTrack.Point? {
+    val i = firstIndexAtOrAfter(ns) { it.elapsedRealtimeNs }
+    val b = getOrNull(i) ?: return null
+    if (b.elapsedRealtimeNs == ns) return b
+    val a = getOrNull(i - 1) ?: return null
+    if (b.startsSegment) return null
+    val f = (ns - a.elapsedRealtimeNs).toDouble() / (b.elapsedRealtimeNs - a.elapsedRealtimeNs)
+    fun between(x: Double?, y: Double?) = if (x != null && y != null) x + f * (y - x) else null
+    // The route is sampled less often than the graph. Keep the graph's time,
+    // and only interpolate the smoothed readings, never a GPS measurement.
+    return LiveTrack.Point(
+        ns, a.timeMs + (ns - a.elapsedRealtimeNs) / 1_000_000,
+        a.lat + f * (b.lat - a.lat), unwrapLon(a.lon + f * (unwrapLon(b.lon, a.lon) - a.lon), 0.0),
+        fusedSpeedMps = null, gpsSpeedMps = null, gpsSpeedAccuracyMps = null, accuracyM = null,
+        startsSegment = false, estimated = a.estimated || b.estimated,
+        smoothedSpeedMps = between(a.smoothedSpeedMps, b.smoothedSpeedMps),
+        smoothedAccelMps2 = between(a.smoothedAccelMps2, b.smoothedAccelMps2),
+    )
+}
+
 /** The smallest longitude interval including all fixes may cross 180°, especially on a flight. */
 internal data class RouteBounds(val north: Double, val east: Double, val south: Double, val west: Double)
 

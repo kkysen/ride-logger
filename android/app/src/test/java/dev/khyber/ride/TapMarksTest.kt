@@ -26,6 +26,13 @@ class TapMarksTest {
     }
 
     @Test
+    fun tapsInADashedGapWaitForAPathButBothEndsCount() {
+        val path = listOf(point(0, 40.0, -74.0), point(10_000_000_000, 41.0, -73.0).copy(startsSegment = true))
+        val taps = listOf(0L, 5_000_000_000, 10_000_000_000).map { TapMark(it, 0, "Boarded") }
+        assertEquals(listOf(taps.first(), taps.last()), placeTaps(taps, path).map { it.first })
+    }
+
+    @Test
     fun clockTimesInNewYork() {
         // Thu Oct 22, 2026, 6:18:02 pm in New York (EDT).
         val hour = 3_600_000L

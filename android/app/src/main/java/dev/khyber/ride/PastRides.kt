@@ -371,14 +371,14 @@ fun PastRideScreen(id: String, onBack: () -> Unit) {
             // The fused path (Rust's `Replay::map_path`, joined to the subway track underground), with the GPS fixes
             // over it; a ride with no fused path shows its fixes alone.
             val points = remember(r) {
-                PagedList.of(r.positions.map {
+                PagedList.of(r.positions.mapIndexed { i, it ->
                     LiveTrack.Point(
                         it.elapsedRealtimeNs, r.clockOffsetMs + it.elapsedRealtimeNs / 1_000_000, it.lat, it.lon,
                         fusedSpeedMps = null,
                         gpsSpeedMps = null,
                         gpsSpeedAccuracyMps = null,
                         accuracyM = it.sigmaM,
-                        startsSegment = false,
+                        startsSegment = i == 0 || it.elapsedRealtimeNs - r.positions[i - 1].elapsedRealtimeNs > LiveTrack.maxGapNs,
                         estimated = it.estimated,
                         smoothedSpeedMps = it.speedMps,
                         smoothedAccelMps2 = it.accelMps2,

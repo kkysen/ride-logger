@@ -115,6 +115,10 @@ class RidePageTest {
     @Test
     fun placesBetweenStations() {
         assertEquals("250 m after Queensboro Plaza, 600 m before Court Sq", replay.whereabouts(50 * second))
+        assertEquals("255 m after Queensboro Plaza, 595 m before Court Sq", replay.whereabouts(50 * second + second / 2))
+        val gap = replay.copy(positions = replay.positions.filterNot { it.elapsedRealtimeNs in 45 * second..55 * second })
+        assertNull(gap.whereabouts(50 * second))
+        assertNull(replay.copy(positions = replay.positions.drop(40)).whereabouts(50 * second))
         assertNull(replay.whereabouts(10 * second))
     }
 }

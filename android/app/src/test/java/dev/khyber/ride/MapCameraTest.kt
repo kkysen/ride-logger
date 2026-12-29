@@ -69,6 +69,15 @@ class MapCameraTest {
     }
 
     @Test
+    fun draggingCannotJumpAcrossAMissingSectionInEitherDirection() {
+        val path = List(6) { point(it.toLong(), 40.0, -74.0 + it * 0.0001, starts = it == 3) }
+        fun drag(from: Int, to: Int) = draggedAlong(path, from, MapCamera(40.0, path[to].lon, FOLLOW_ZOOM))
+        assertEquals(path[2], drag(1, 4))
+        assertEquals(path[3], drag(4, 1))
+        assertEquals(path[5], drag(3, 5))
+    }
+
+    @Test
     fun gapsAreNotTappableButALineOverTheDateLineIs() {
         val gap = listOf(point(1, 40.0, -74.0), point(2, 40.0, -73.99, starts = true))
         assertNull(selectionAt(MapCamera(40.0, -73.995, FOLLOW_ZOOM), listOf(gap), emptyList()))

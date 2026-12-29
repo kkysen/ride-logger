@@ -101,6 +101,9 @@ private class MapLibreRouteMap(
     private val callbacks: MapCallbacks,
 ) : RouteMap {
     private var map: MapLibreMap? = null
+    // Compose can ask to show a time selected on the graph before MapLibre has a camera.
+    private var pendingCamera: MapCamera? = null
+    private var pendingPoint: LiveTrack.Point? = null
     private var style: Style? = null
     private var styleDark: Boolean? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -213,6 +216,10 @@ private class MapLibreRouteMap(
             guard { select(at, ready.cameraPosition.zoom) }
             true
         }
+        pendingCamera?.let { moveTo(it) }
+        pendingPoint?.let { panTo(it) }
+        pendingCamera = null
+        pendingPoint = null
         frame?.let { show(it) }
     }
 
@@ -255,13 +262,13 @@ private class MapLibreRouteMap(
             }
             MotionEvent.ACTION_MOVE -> if (dragging && shown != null && ready != null) {
                 val from = shown.selected?.point
-                val path = from?.let { p -> shown.paths.firstOrNull { it.indexOfPoint(p) != null } }
-                val index = from?.let { path?.indexOfPoint(it) }
-                if (path != null && index != null) {
+                if (from != null) for (path in shown.paths) {
+                    val index = path.indexOfPoint(from) ?: continue
                     val finger = ready.projection.fromScreenLocation(PointF(event.x, event.y))
                     val camera = MapCamera(finger.latitude, finger.longitude, ready.cameraPosition.zoom)
                     val to = draggedAlong(path, index, camera)
                     if (to !== from) callbacks.onSelect(MapSelection(to))
+                    break
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (dragging) {
@@ -333,10 +340,19 @@ private class MapLibreRouteMap(
     }
 
     override fun moveTo(camera: MapCamera) {
+        if (map == null) {
+            pendingCamera = camera
+            pendingPoint = null
+            return
+        }
         map?.moveCamera(CameraUpdateFactory.newCameraPosition(camera.position()))
     }
 
     override fun panTo(p: LiveTrack.Point) {
+        if (map == null) {
+            pendingPoint = p
+            return
+        }
         map?.animateCamera(CameraUpdateFactory.newLatLng(LatLng(p.lat, p.lon)))
     }
 

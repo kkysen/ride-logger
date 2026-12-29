@@ -25,7 +25,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlin.math.abs
 import uniffi.ride_ffi.RideClock
 import uniffi.ride_ffi.SpeedScale
 import uniffi.ride_ffi.speedScaleForTopSpeed
@@ -112,12 +111,6 @@ internal fun TrackMapPanel(
     var failed by remember { mutableStateOf(false) }
     val time = picked?.longValue ?: NO_TIME
     var chosen by remember { mutableStateOf<MapSelection?>(null) }
-    // Another time may have been picked since, on the graph or from a stat.
-    val selection = remember(chosen, time, points) {
-        if (picked == null || chosen?.point?.elapsedRealtimeNs == time) chosen
-        else if (time == NO_TIME) null
-        else points.pointNear(time)?.let { MapSelection(it) }
-    }
     fun select(hit: MapSelection?) {
         chosen = hit
         picked?.longValue = hit?.point?.elapsedRealtimeNs ?: NO_TIME
@@ -147,19 +140,23 @@ internal fun TrackMapPanel(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var map by remember { mutableStateOf<RouteMap?>(null) }
     val paths = listOf(points) + underground
-    val selected = selection?.let { hit ->
-        if (hit.tap != null) {
-            hit.takeIf { taps.any { it.first == hit.tap } }
-        } else {
-            // A smoothed estimate can change after selection. Read the sample from the current path.
-            paths.firstNotNullOfOrNull { path ->
-                val index = path.firstIndexAtOrAfter(hit.point.elapsedRealtimeNs) { it.elapsedRealtimeNs }
-                path.getOrNull(index)?.takeIf {
-                    it.elapsedRealtimeNs == hit.point.elapsedRealtimeNs && it.lat == hit.point.lat && it.lon == hit.point.lon
+    // Replaying with newly downloaded tracks can move a point, or give it a different sample time.
+    // The graph and the stats still refer to the same instant.
+    val selected = remember(chosen, time, points, underground, taps) {
+        val hit = chosen?.takeIf { picked == null || it.point.elapsedRealtimeNs == time }
+        val tap = hit?.tap?.let { mark -> taps.firstOrNull { it.first == mark } }
+        when {
+            tap != null -> MapSelection(tap.second, tap.first)
+            time != NO_TIME -> points.pointAt(time)?.let { MapSelection(it) }
+            picked != null || hit == null || hit.tap != null -> null
+            else -> paths.firstNotNullOfOrNull { path ->
+                path.pointAt(hit.point.elapsedRealtimeNs)?.takeIf {
+                    it.lat == hit.point.lat && it.lon == hit.point.lon
                 }
             }?.let { MapSelection(it) }
         }
     }
+    val missing = time != NO_TIME && selected == null
     // A past ride's last point is no more to see than any other.
     val shown = selected ?: last?.takeIf { live }?.let { MapSelection(it) }
     val label = when {
@@ -174,13 +171,19 @@ internal fun TrackMapPanel(
     val hint = network?.let { (lat, lon) -> MapCamera(lat, lon, 13.5) }
     fun clearSelection() {
         select(null)
+        details = false
         station = null
     }
     BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {
         val small = compact || maxHeight < 280.dp
         Column(Modifier.fillMaxSize()) {
             BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).clipToBounds()) {
-                val fit = { routeBounds(paths)?.let { fitCamera(it, maxWidth.value.toDouble(), maxHeight.value.toDouble()) } }
+                val width = maxWidth.value.toDouble()
+                val height = maxHeight.value.toDouble()
+                fun fit() = routeBounds(paths)?.let { fitCamera(it, width, height) }
+                val fitted = remember(controls.mode, points, underground, width, height) {
+                    if (controls.mode == CameraMode.Fit && width > 0 && height > 0) fit() else null
+                }
                 if (failed) {
                     Column(Modifier.align(Alignment.Center).padding(horizontal = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text("The map couldn't load. Your recording isn't affected.", style = MaterialTheme.typography.bodySmall)
@@ -189,7 +192,7 @@ internal fun TrackMapPanel(
                 } else {
                     val initial = remember {
                         when (controls.mode) {
-                            CameraMode.Fit -> fit()
+                            CameraMode.Fit -> fitted
                             CameraMode.Browse -> controls.camera
                             CameraMode.Follow -> last?.let { MapCamera(it.lat, it.lon, controls.camera?.zoom ?: FOLLOW_ZOOM) }
                         } ?: hint ?: NETWORK_OVERVIEW
@@ -239,16 +242,20 @@ internal fun TrackMapPanel(
                     LaunchedEffect(map, hint, follow) {
                         if (follow && hint != null && hint != initial) Health.guard("map") { map?.moveTo(hint) }
                     }
-                    // Once the map is up, a time picked elsewhere is brought into view.
-                    LaunchedEffect(map, time) {
-                        val point = selection?.point ?: return@LaunchedEffect
+                    // Refit a past ride when the downloaded track adds an earlier start or the summary resizes the map.
+                    LaunchedEffect(map, fitted) {
+                        if (!live && fitted != null) Health.guard("map") { map?.moveTo(fitted) }
+                    }
+                    LaunchedEffect(map, selected?.point, width, height) {
+                        val point = selected?.point ?: return@LaunchedEffect
                         val camera = controls.camera ?: initial
-                        if (point != chosen?.point && !camera.shows(point, maxWidth.value.toDouble(), maxHeight.value.toDouble(), 0.8)) {
+                        if (!live && fitted == null && point != chosen?.point && !camera.shows(point, width, height, 0.8)) {
                             Health.guard("map") { map?.panTo(point) }
                         }
                     }
                     MapTools(
-                        live, follow, compact, maxHeight, controls.byAccel, scale, last != null, controls.camera ?: initial,
+                        live, follow, compact || (small && (selected != null || missing)), maxHeight,
+                        controls.byAccel, scale, last != null, controls.camera ?: initial,
                         onFollow = {
                             clearSelection()
                             controls.mode = CameraMode.Follow
@@ -268,24 +275,25 @@ internal fun TrackMapPanel(
                     if (small && last == null) {
                         MapWaiting(Modifier.align(Alignment.TopStart))
                     }
+                    if (small && (selected != null || missing)) {
+                        CompactSelection(selected, clock, { details = true }, ::clearSelection)
+                    }
                 }
             }
             if (!small) {
                 when {
-                    station != null -> StationSummary(station!!, ::clearSelection)
+                    missing -> MissingLocation(::clearSelection)
+                    station != null && selected == null -> StationSummary(station!!, ::clearSelection)
                     shown != null -> PointSummary(shown, clock, label, whereabouts(shown.point.elapsedRealtimeNs), selected != null, onDetails = { details = true }, onClear = ::clearSelection)
                     live -> MapWaiting(Modifier.fillMaxWidth())
                 }
             }
         }
-        if (small && station != null) {
+        if (small && station != null && selected == null && !missing) {
             StationPopup(station!!, ::clearSelection)
         }
-        if (shown != null && (details || (small && selected != null))) {
-            PointDetails(shown, clock, label) {
-                if (small) clearSelection()
-                details = false
-            }
+        if (shown != null && details) {
+            PointDetails(shown, clock, label, whereabouts(shown.point.elapsedRealtimeNs)) { details = false }
         }
     }
     if (showLayers) MapLayers(scale, controls, gpsFixes.isNotEmpty()) { showLayers = false }
@@ -293,12 +301,6 @@ internal fun TrackMapPanel(
 
 // The same initial area as Sunlight, at network scale until a better camera is available.
 private val NETWORK_OVERVIEW = MapCamera(40.7681, -73.9815, 11.8)
-
-/** The path's point nearest a time. */
-private fun List<LiveTrack.Point>.pointNear(ns: Long): LiveTrack.Point? {
-    val i = firstIndexAtOrAfter(ns) { it.elapsedRealtimeNs }
-    return listOfNotNull(getOrNull(i - 1), getOrNull(i)).minByOrNull { abs(it.elapsedRealtimeNs - ns) }
-}
 
 internal data class MapSelection(val point: LiveTrack.Point, val tap: TapMark? = null)
 

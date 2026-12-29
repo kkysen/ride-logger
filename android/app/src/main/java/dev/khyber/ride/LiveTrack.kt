@@ -159,5 +159,5 @@ object LiveTrack {
     }
 
     /** From `crates/session/src/track.rs`, the same rule as `ride map`. */
-    private val maxGapNs by lazy { trackMaxGapNs() }
+    internal val maxGapNs by lazy { trackMaxGapNs() }
 }
