@@ -6,6 +6,7 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pinch
@@ -98,12 +99,39 @@ class RidePageTest {
         ui.runOnIdle { assertEquals(NO_TIME, picked.longValue) }
         ui.onNodeWithText("5m").performClick()
         ui.runOnIdle { picked.longValue = 560 * second }
+        for (part in listOf(
+            "Total stop, 0:25", "Train stopping to doors opening, 0:04",
+            "Doors open, 0:15", "Doors closing to train moving, 0:06",
+        )) {
+            ui.onNodeWithContentDescription(part).assertIsDisplayed()
+        }
         save("ride-graph-stop")
         ui.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress)).performTouchInput {
             val stop = center + Offset(100f, 0f)
             pinch(stop - Offset(50f, 0f), stop - Offset(300f, 0f), stop + Offset(50f, 0f), stop + Offset(300f, 0f))
         }
         save("ride-graph-doors")
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h568dp-xhdpi")
+    fun aNarrowScreenShowsEveryPartOfASelectedStop() {
+        val clock = liveClock()
+        val picked = mutableLongStateOf(340 * second)
+        ui.setContent {
+            RideTheme {
+                RideViewer(
+                    Plot.Graph, {}, {}, false, {}, date = "Thu Oct 22, 2026, 6:18:02 pm to 6:29:32 pm",
+                    footer = { RideStatsPanel(stats) { picked.longValue = it } },
+                ) {
+                    SpeedGraphPanel(samples, stops, emptyList(), 1_700_000_000_000, clock, picked = picked)
+                }
+            }
+        }
+        ui.onNodeWithText("Vernon Blvd-Jackson Av").assertIsDisplayed()
+        ui.onNodeWithContentDescription("Doors closing to train moving, 0:06").assertIsDisplayed()
+        ui.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress)).assertIsDisplayed()
+        save("ride-graph-narrow")
     }
 
     @Test

@@ -11,10 +11,12 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -23,18 +25,21 @@ import uniffi.ride_ffi.LiveStop
 import uniffi.ride_ffi.RideClock
 import uniffi.ride_ffi.TimelineSegment
 
-/** A stop's parts (s), as far as they're known by [end]: the whole, to the doors opening, them open, and from their closing. */
-internal class StopParts(val whole: Double, val toOpen: Double?, val open: Double?, val toMove: Double?)
-
-internal fun stopParts(stop: LiveStop, end: Long): StopParts {
-    val until = stop.departedNs ?: stop.leftNs ?: end
-    fun seconds(from: Long, to: Long) = maxOf(0L, to - from) / 1e9
-    return StopParts(
-        seconds(stop.stoppedNs, until),
-        stop.doorsOpenNs?.let { seconds(stop.stoppedNs, it) },
-        stop.doorsOpenNs?.let { seconds(it, minOf(stop.doorsClosedNs ?: until, until)) },
-        stop.doorsClosedNs?.let { closed -> stop.departedNs?.let { seconds(closed, it) } },
-    )
+/**
+ * The part of one stop we saw. A departure after a change of trains belongs to the next train.
+ * An earlier stop without a departure mustn't cover every later stop on the graph.
+ */
+internal class GraphStop(val stop: LiveStop, end: Long, last: Boolean) {
+    val start = stop.stoppedNs
+    private val departure = stop.departedNs?.takeIf { stop.leftNs == null && it in start..end }
+    val until = (stop.leftNs ?: departure ?: if (last) end else stop.doorsClosedNs ?: stop.doorsOpenNs ?: start)
+        .coerceIn(start, maxOf(start, end))
+    val opened = stop.doorsOpenNs?.takeIf { it in start..until }
+    val closed = stop.doorsClosedNs?.takeIf { it in (opened ?: start)..until }
+    val whole = departure?.let { (it - start) / 1e9 }
+    val toOpen = opened?.let { (it - start) / 1e9 }
+    val open = if (opened != null && closed != null) (closed - opened) / 1e9 else null
+    val toMove = if (closed != null && departure != null) (departure - closed) / 1e9 else null
 }
 
 /** All layers and gestures share the same inner bounds, including on a phone with larger text. */
@@ -42,9 +47,8 @@ internal class GraphDrawing(
     private val range: GraphRange,
     private val text: TextMeasurer,
     private val style: TextStyle,
-    private val stops: List<LiveStop>,
+    private val stops: List<GraphStop>,
     private val taps: List<TapMark>,
-    private val end: Long,
     private val cursor: Long?,
     private val ink: Color,
     private val tap: Color,
@@ -72,7 +76,7 @@ internal class GraphDrawing(
             range, (edge - left).toInt(),
         )
         val labelHeight = text.measure("0", style).size.height.toFloat() + 3.dp.toPx()
-        val room = labels && size.height >= labelHeight * 8
+        val room = labels && size.height >= labelHeight * (if (taps.isEmpty()) 6 else 7)
         val stopRow = room && stops.isNotEmpty()
         val tapRow = room && taps.isNotEmpty()
         // A stop's name, over two lines if it has to be, and under it how long the stop was.
@@ -97,43 +101,31 @@ internal class GraphDrawing(
 
         // Draw dwell and the doors' open interval behind the trace. Closed doors outside the
         // viewport must not leave a one-pixel sliver on its left or right boundary.
-        var next = left
+        val captions = mutableListOf<StopCaption>()
         for (stop in stops) {
-            val until = stop.departedNs ?: stop.leftNs ?: end
-            val startX = x(stop.stoppedNs).coerceIn(left, edge)
-            val endX = x(until).coerceIn(left, edge)
+            val startX = x(stop.start).coerceIn(left, edge)
+            val endX = x(stop.until).coerceIn(left, edge)
             drawRect(color.copy(alpha = 0.08f), Offset(startX, top), Size(maxOf(1f, endX - startX), h))
-            stop.doorsOpenNs?.let {
-                val opened = x(it).coerceIn(left, edge)
-                val closed = x(stop.doorsClosedNs ?: until).coerceIn(left, edge)
+            if (stop.opened != null && stop.closed != null) {
+                val opened = x(stop.opened).coerceIn(left, edge)
+                val closed = x(stop.closed).coerceIn(left, edge)
                 if (opened < closed) drawRect(
                     color.copy(alpha = 0.14f), Offset(opened, top), Size(closed - opened, h),
                 )
             }
-            if (!stopRow || endX < left || startX > edge) continue
-            val parts = stopParts(stop, end)
-            drawParts(stop, parts, until, top)
-            val duration = clockDuration(parts.whole)
-            // Without room for its name, a stop still has its time.
-            for (words in listOf("${stop.station ?: "Stop"}\n$duration", duration)) {
-                val label = text.measure(
-                    words,
-                    style.copy(textAlign = TextAlign.Center, lineHeight = style.fontSize * 1.15f),
-                    overflow = TextOverflow.Ellipsis,
-                    constraints = Constraints(maxWidth = 68.dp.roundToPx()),
-                    maxLines = 3,
-                )
-                val width = label.size.width
-                // By its stop, or not at all: at one further along, it would seem to be that one's.
-                val at = ((startX + endX - width) / 2).coerceIn(left, maxOf(left, edge - width))
-                if (at < next) continue
-                drawText(label, topLeft = Offset(at, top - 3.dp.toPx() - label.size.height))
-                next = at + width + 5.dp.toPx()
-                break
-            }
+            if (!stopRow) continue
+            drawParts(stop, top)
+            val duration = stop.whole?.let { text.measure(clockDuration(it), style) }
+            val half = (duration?.size?.width ?: text.measure("0:00", style).size.width) / 2f
+            if (edge - left < half * 2) continue
+            val middle = ((startX + endX) / 2).coerceIn(left + half, edge - half)
+            val previous = captions.lastOrNull()
+            if (previous != null && middle - half < previous.middle + previous.half + 4.dp.toPx()) continue
+            captions.add(StopCaption(stop.stop.station ?: "Stop", middle, half, duration))
         }
+        drawCaptions(captions, top)
 
-        next = left
+        var next = left
         val markStyle = style.copy(color = tap)
         for (mark in taps) {
             val tx = x(mark.ns)
@@ -197,12 +189,45 @@ internal class GraphDrawing(
         }
     }
 
+    private class StopCaption(val name: String, val middle: Float, val half: Float, val duration: TextLayoutResult?)
+
+    /** Give the durations their places first. A long station name can wrap without displacing the next stop. */
+    private fun DrawScope.drawCaptions(captions: List<StopCaption>, top: Float) {
+        if (captions.isEmpty()) return
+        val gap = 2.dp.toPx()
+        val nameStyle = style.copy(textAlign = TextAlign.Center, lineHeight = style.fontSize * 1.15f, lineBreak = LineBreak.Heading)
+        // Share the space between neighboring times in proportion to their names.
+        // The names above the axes can also use the margins at either end of the graph.
+        val widths = captions.map { text.measure(it.name, style, maxLines = 1).size.width.coerceAtLeast(1) }
+        var a = 4.dp.toPx()
+        for ((i, caption) in captions.withIndex()) {
+            val middle = caption.middle
+            val b = captions.getOrNull(i + 1)?.let {
+                val available = (it.middle - it.half - middle - caption.half - 2 * gap).coerceAtLeast(0f)
+                middle + caption.half + available * widths[i] / (widths[i] + widths[i + 1])
+            } ?: size.width - 4.dp.toPx()
+            val y = top - 3.dp.toPx()
+            val duration = caption.duration
+            if (duration != null) drawText(duration, topLeft = Offset(middle - caption.half, y - duration.size.height))
+            val width = minOf(b - a, 100.dp.toPx()).toInt().coerceAtLeast(1)
+            val name = text.measure(
+                caption.name, nameStyle, overflow = TextOverflow.Ellipsis,
+                constraints = Constraints(maxWidth = width), maxLines = 2,
+            )
+            val x = (middle - name.size.width / 2f).coerceIn(a, maxOf(a, b - name.size.width))
+            if (duration == null || width >= 36.dp.roundToPx() || !name.hasVisualOverflow) {
+                drawText(name, topLeft = Offset(x, y - (duration?.size?.height ?: 0) - name.size.height))
+            }
+            a = b + 2 * gap
+        }
+    }
+
     /** How long to the doors opening, how long they were open, and from their closing, each over its part if it fits. */
-    private fun DrawScope.drawParts(stop: LiveStop, parts: StopParts, until: Long, top: Float) {
-        val opened = stop.doorsOpenNs ?: return
-        val closed = stop.doorsClosedNs ?: until
+    private fun DrawScope.drawParts(stop: GraphStop, top: Float) {
+        val opened = stop.opened ?: return
+        val closed = stop.closed ?: return
         val spans = listOf(
-            Triple(stop.stoppedNs, opened, parts.toOpen), Triple(opened, closed, parts.open), Triple(closed, until, parts.toMove),
+            Triple(stop.start, opened, stop.toOpen), Triple(opened, closed, stop.open), Triple(closed, stop.until, stop.toMove),
         ).mapNotNull { (from, to, seconds) -> seconds?.let { Triple(x(from), x(to), text.measure(clockDuration(it), style)) } }
         // All or none, so a time is never taken for another part's.
         if (spans.any { (a, b, label) -> b - a < label.size.width + 4.dp.toPx() || a < left || b > size.width - right }) return

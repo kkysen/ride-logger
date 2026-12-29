@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import uniffi.ride_ffi.LiveStop
 
 class GraphRangeTest {
     private val hour = 60 * MINUTE_NS
@@ -35,6 +36,31 @@ class GraphRangeTest {
         assertEquals(30 * second, zoomed.transform(ride, 0.5, 0.0, 1000.0).span)
         val short = GraphRange(0, second)
         assertEquals(short, short.transform(short, 0.5, 0.0, 5.0))
+    }
+
+    @Test
+    fun aTransferEndsTheObservedStopWhenTheRiderLeaves() {
+        val stop = LiveStop(0, 140 * second, "96 St", true, 3 * second, 130 * second, 10 * second)
+        val seen = GraphStop(stop, hour, false)
+        assertEquals(10 * second, seen.until)
+        assertEquals(3.0, seen.toOpen!!, 0.0)
+        assertNull(seen.whole)
+        assertNull(seen.toMove)
+        assertNull(seen.open)
+    }
+
+    @Test
+    fun anUnknownDepartureDoesNotObscureLaterStopsOrInventADoorClosing() {
+        val stop = LiveStop(10 * second, null, "5 Av", true, 13 * second, null, null)
+        val seen = GraphStop(stop, hour, false)
+        assertEquals(13 * second, seen.until)
+        assertNull(seen.whole)
+        assertNull(seen.open)
+        assertEquals(hour, GraphStop(stop, hour, true).until)
+        val departed = GraphStop(stop.copy(departedNs = 35 * second), hour, false)
+        assertEquals(25.0, departed.whole!!, 0.0)
+        assertNull(departed.open)
+        assertNull(departed.toMove)
     }
 
     @Test

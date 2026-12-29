@@ -50,12 +50,14 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -125,10 +127,14 @@ fun SpeedGraphPanel(
     var cursor by picked ?: own
     var heldEnd by rememberSaveable(compact) { mutableLongStateOf(FOLLOW) }
     var heldSpan by rememberSaveable(compact) { mutableLongStateOf(0) }
+    fun clear() {
+        cursor = FOLLOW
+        heldSpan = 0
+    }
     fun reset() {
         zoomedSpan = 0
         pinnedEnd = FOLLOW
-        cursor = FOLLOW
+        clear()
     }
 
     val now = SystemClock.elapsedRealtimeNanos()
@@ -144,13 +150,21 @@ fun SpeedGraphPanel(
         else -> ride.showing(held.span, cursor + held.span / 2)
     }
     val visible = range.samplesIn(samples)
-    val shownStops = stops.filter { (it.departedNs ?: it.leftNs ?: end) >= range.start && it.stoppedNs <= range.end }
+    val shownStops = remember(stops, range, end) {
+        stops.mapIndexedNotNull { i, s ->
+            if (s.stoppedNs > range.end) null
+            else GraphStop(s, end, i == stops.lastIndex).takeIf { it.until >= range.start }
+        }
+    }
     val shownTaps = taps.filter { it.ns in range.start..range.end }
     val selected = cursor.takeIf { it in range.start..range.end }
     val sample = if (selected != null) visible.sampleNear(selected) else visible.lastOrNull()
     val time = selected ?: sample?.elapsedRealtimeNs ?: range.end
     val timeText = clock.time(offset + time / 1_000_000)
-    val details = selectionLabel(time, shownStops, shownTaps, end)
+    val stop = shownStops.lastOrNull { time in it.start..it.until }
+    val timings = stop?.let { stopTimings(it) }.orEmpty()
+    val event = shownTaps.minByOrNull { abs(it.ns - time) }?.takeIf { abs(it.ns - time) < 500_000_000L }
+    val details = listOfNotNull(stop?.let { it.stop.station ?: "Stop" }, event?.label).joinToString(" · ").ifEmpty { null }
         ?: selected?.let(whereabouts)
         ?: timeline.firstOrNull { time in it.startNs..it.endNs }?.label
     val speed = sample?.speedMps?.takeIf { it.isFinite() }?.let { "%.1f ${Units.speedUnit}".format(Units.speed(it)) } ?: "No data"
@@ -162,7 +176,7 @@ fun SpeedGraphPanel(
     val axisStyle = TextStyle(color = colors.onSurfaceVariant, fontSize = 11.sp, fontFeatureSettings = "tnum")
     val axisHeight = with(density) { text.measure("0", axisStyle).size.height.toDp() + 10.dp }
     val graph = GraphDrawing(
-        range, text, axisStyle, shownStops, shownTaps, end, selected,
+        range, text, axisStyle, shownStops, shownTaps, selected,
         colors.onSurface, if (colors.surface.luminance() > 0.5f) Color(0xFF913990) else Color(0xFFF3A5F1),
         left = with(density) { text.measure("−0.0", axisStyle).size.width + 14.dp.toPx() },
         right = with(density) { 12.dp.toPx() },
@@ -174,9 +188,6 @@ fun SpeedGraphPanel(
         heldEnd = range.end
         heldSpan = range.span
         cursor = ns
-    }
-    fun clear() {
-        cursor = FOLLOW
     }
     val dragToInspect = selected != null || range == ride || (compact && zoomedSpan == 0L)
     // A pointer gesture can last through many live updates. Read the latest geometry without restarting it.
@@ -241,7 +252,11 @@ fun SpeedGraphPanel(
             }
         }
     val inspectable = gestures.semantics {
-        contentDescription = "Speed $speed · Acceleration $acceleration · $timeText" + (details?.let { " · $it" } ?: "")
+        contentDescription = buildString {
+            append("Speed $speed · Acceleration $acceleration · $timeText")
+            details?.let { append(" · $it") }
+            timings.forEach { append(" · ${it.description}") }
+        }
         progressBarRangeInfo = ProgressBarRangeInfo(range.fraction(time).toFloat(), 0f..1f)
         setProgress {
             val ns = range.timeAt(it.toDouble())
@@ -252,7 +267,8 @@ fun SpeedGraphPanel(
     BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {
         val room = maxHeight
         val spacious = room >= 405.dp
-        val minHeight = if (compact) 0.dp else 112.dp + axisHeight * 6
+        val showTimings = !compact && selected != null && timings.isNotEmpty()
+        val minHeight = if (compact) 0.dp else 112.dp + axisHeight * (if (showTimings) 8 else 6)
         val scroll = if (room < minHeight) Modifier.verticalScroll(rememberScrollState()) else Modifier
         Column(Modifier.fillMaxWidth().then(scroll).height(maxOf(room, minHeight))) {
             if (!compact) {
@@ -289,6 +305,7 @@ fun SpeedGraphPanel(
                         graph.strip(this, timeline, colors.primary)
                     }
                 }
+                if (showTimings) StopTimings(timings)
                 PlotHeading("Speed", speed, colors.primary)
             }
             val showLabels = !compact && spacious
@@ -380,17 +397,42 @@ private fun PlotHeading(label: String, value: String, color: Color, hint: String
     }
 }
 
-private fun selectionLabel(ns: Long, stops: List<LiveStop>, taps: List<TapMark>, end: Long): String? {
-    val event = taps.minByOrNull { abs(it.ns - ns) }?.takeIf { abs(it.ns - ns) < 500_000_000L }
-    val stop = stops.firstOrNull { ns in it.stoppedNs..(it.departedNs ?: it.leftNs ?: end) }
-    val parts = stop?.let { stopParts(it, end) }
-    fun time(seconds: Double) = clockDuration(seconds)
+private class StopTiming(val label: String, val value: String, val description: String)
+
+private fun stopTimings(stop: GraphStop): List<StopTiming> {
+    fun timing(seconds: Double?, label: String, meaning: String = label) = seconds?.let {
+        val value = clockDuration(it)
+        StopTiming(label, value, "$meaning, $value")
+    }
     return listOfNotNull(
-        event?.label,
-        stop?.let { it.station ?: "Stop" },
-        parts?.let { "Stopped for ${time(it.whole)}" },
-        parts?.toOpen?.let { "doors opened after ${time(it)}" },
-        parts?.open?.let { "open for ${time(it)}" },
-        parts?.toMove?.let { "moved ${time(it)} after closing" },
-    ).joinToString(" · ").ifEmpty { null }
+        timing(stop.whole, "Total stop"),
+        timing(stop.toOpen, "Doors opening", "Train stopping to doors opening"),
+        timing(stop.open, "Doors open"),
+        timing(stop.toMove, "To departure", "Doors closing to train moving"),
+    )
+}
+
+@Composable
+private fun StopTimings(timings: List<StopTiming>) {
+    val colors = MaterialTheme.colorScheme
+    Surface(color = colors.surfaceContainerLow) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            for (timing in timings) {
+                Column(
+                    Modifier.weight(1f).clearAndSetSemantics { contentDescription = timing.description },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        timing.label, style = MaterialTheme.typography.labelSmall,
+                        color = colors.onSurfaceVariant, textAlign = TextAlign.Center,
+                    )
+                    FittedText(timing.value, 15.sp, color = colors.primary)
+                }
+            }
+        }
+    }
 }
