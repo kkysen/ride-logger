@@ -36,6 +36,7 @@ fn kotlin_fixture_decodes_bit_exactly() {
     // The live format, and the same session after post-ride recompression (`FixtureTest.kt`, through the app's Rust bindings).
     check_fixture(&dir);
     check_fixture(&format!("{dir}-recompressed"));
+    check_clip(&format!("{dir}-clip"));
 }
 
 #[allow(clippy::needless_range_loop)] // `i` indexes several parallel arrays.
@@ -62,4 +63,28 @@ fn check_fixture(dir: &str) {
             }
         }
     }
+}
+
+const CLIP_FRAMES: usize = 8;
+const CLIP_HEADER_BYTES: u64 = 3;
+
+/// The video clip the app's camera code wrote: each frame at its own time, with its own capture and bytes.
+fn check_clip(dir: &str) {
+    let session = Session::open(dir).unwrap();
+    let clips = ride_session::video::clips(&session).unwrap();
+    assert_eq!(clips.len(), 1);
+    let clip = &clips[0];
+    assert_eq!(clip.matches_recorded_hash(&session).unwrap(), Some(true));
+    assert_eq!((clip.frames.len(), clip.missing_frames), (CLIP_FRAMES, 0));
+    let video = std::fs::read(session.dir.join(&clip.start.file)).unwrap();
+    let mut offset = CLIP_HEADER_BYTES;
+    for (i, frame) in clip.frames.iter().enumerate() {
+        assert_eq!(frame.elapsed_realtime_ns, fixture_timestamp(i));
+        assert_eq!(frame.capture.as_ref().unwrap().iso, Some(i as i32));
+        assert_eq!(frame.key_frame, i == 0);
+        assert_eq!((frame.offset, frame.size as usize), (offset, i + 1));
+        assert_eq!(usize::from(video[offset as usize]), i);
+        offset += u64::from(frame.size);
+    }
+    assert_eq!(clip.file_bytes, offset);
 }

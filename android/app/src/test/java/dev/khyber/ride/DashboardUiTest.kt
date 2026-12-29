@@ -2,12 +2,18 @@ package dev.khyber.ride
 
 import android.graphics.Bitmap
 import android.os.SystemClock
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
@@ -43,6 +49,9 @@ class DashboardUiTest {
     private val received = mutableListOf<Pair<Kind, String>>()
     private val problems = mutableStateOf(0)
     private val speed = mutableStateOf(13.8)
+    private val camera = mutableStateOf<CameraState?>(null)
+    private val cameraAllowed = mutableStateOf(true)
+    private val cameraTaps = mutableListOf<String>()
 
     private fun record(dark: Boolean = false) {
         LiveSeries.reset()
@@ -66,6 +75,19 @@ class DashboardUiTest {
                             received += kind to text
                             last = kindLabel(kind)
                             true
+                        },
+                        onCamera = { camera.value = CameraState(CameraPhase.Ready) },
+                        camera = camera.value?.let { state ->
+                            { modifier ->
+                                CameraPanel(
+                                    state, cameraAllowed.value,
+                                    onAllow = { cameraTaps += "allow" }, onOpen = { cameraTaps += "open" },
+                                    onStart = { cameraTaps += "start" }, onStop = { cameraTaps += "stop" },
+                                    onExposure = { cameraTaps += it.name }, onClose = { camera.value = null }, modifier,
+                                ) {
+                                    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.DarkGray, Color.Gray))))
+                                }
+                            }
                         },
                     )
                 }
@@ -116,6 +138,52 @@ class DashboardUiTest {
             received.map { it.first },
         )
     }
+
+    /** Whatever the camera does, the marks, the ride's Stop, and the camera's own buttons stay where they are. */
+    private fun filmWithoutMovingTheButtons(name: String) {
+        record()
+        val marks = (buttons + "Stop").map { ui.onNodeWithText(it).getUnclippedBoundsInRoot() }
+        ui.onNodeWithContentDescription("Film out the window").performClick()
+        val button = ui.onNodeWithText("Film").assertIsDisplayed().getUnclippedBoundsInRoot()
+        val close = ui.onNodeWithContentDescription("Close the camera").assertIsDisplayed().getUnclippedBoundsInRoot()
+        ui.onNodeWithText("Film").performClick()
+        val filming = CameraState(CameraPhase.Filming, seconds = 83.4, bytes = 208_000_000)
+        for ((state, label) in listOf(
+            filming to "Stop filming",
+            filming.copy(phase = CameraPhase.Finishing) to "Film",
+            filming.copy(phase = CameraPhase.Closed, notice = CameraNotice.Failed) to "Try again",
+            filming.copy(phase = CameraPhase.Ready, notice = CameraNotice.LowStorage) to "Film",
+        )) {
+            ui.runOnIdle { camera.value = state }
+            if (state == filming) capture(name)
+            ui.onNodeWithContentDescription("Clip length 1:23, size 208 MB").assertIsDisplayed()
+            val text = ui.onNodeWithText(label).assertIsDisplayed()
+            assertEquals(button.top, text.getUnclippedBoundsInRoot().top)
+            text.performClick()
+            assertEquals(close, ui.onNodeWithContentDescription("Close the camera").getUnclippedBoundsInRoot())
+            assertEquals(marks, (buttons + "Stop").map { ui.onNodeWithText(it).getUnclippedBoundsInRoot() })
+        }
+        // Finishing, the button does nothing.
+        assertEquals(listOf("start", "stop", "open", "start"), cameraTaps)
+        ui.onNodeWithContentDescription("Best in the dark, 1/125 second").performClick()
+        assertEquals("Long", cameraTaps.last())
+        ui.runOnIdle { cameraAllowed.value = false }
+        ui.onNodeWithText("Allow").performClick()
+        assertEquals("allow", cameraTaps.last())
+        ui.onNodeWithContentDescription("Close the camera").performClick()
+        ui.onNodeWithContentDescription("Film out the window").assertIsDisplayed()
+    }
+
+    @Test
+    fun filmingMovesNoButtons() = filmWithoutMovingTheButtons("filming")
+
+    @Test
+    @Config(qualifiers = "w320dp-h568dp-xhdpi")
+    fun filmingFitsAShortScreen() = filmWithoutMovingTheButtons("filming-short")
+
+    @Test
+    @Config(qualifiers = "w820dp-h360dp-land-mdpi")
+    fun filmingFitsLandscape() = filmWithoutMovingTheButtons("filming-landscape")
 
     @Test
     @Config(qualifiers = "w320dp-h568dp-xhdpi")

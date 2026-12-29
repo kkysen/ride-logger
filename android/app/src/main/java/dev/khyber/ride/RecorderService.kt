@@ -20,9 +20,11 @@ import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
+import android.view.Surface
 import dev.khyber.ride.proto.Device
 import dev.khyber.ride.proto.ManualEvent
 import dev.khyber.ride.proto.SessionInfo
+import dev.khyber.ride.proto.StreamInfo
 import dev.khyber.ride.proto.TimeZoneChange
 import java.io.File
 import java.text.SimpleDateFormat
@@ -54,7 +56,14 @@ class RecorderService : Service() {
     /** Turns audio on and off, one at a time and off the main thread: opening the microphone and flushing take a moment. */
     private val audioSwitch = Executors.newSingleThreadExecutor()
     private var sessionDir: File? = null
+    /** Guarded by [listing] once recording. */
     private var sessionInfo: SessionInfo? = null
+    private val listing = Any()
+    private var camera: RideCamera? = null
+
+    /** Made on the camera's thread with the first clip; read again only once that thread is done. */
+    @Volatile
+    private var cameraStream: RecordStreamRecorder? = null
     private var locationAllowed = false
     private var zoneReceiver: BroadcastReceiver? = null
 
@@ -152,6 +161,7 @@ class RecorderService : Service() {
             radioRecorder = Health.guard("radio") { RadioRecorder(this, radio) }
             bleRecorder = Health.guard("ble") { BleRecorder(this, radio) }
         }
+        _camera.value = CameraState()
         _marks.value = emptyList()
         eventsStream = events
         if (audioAllowed) audioRecorder = Health.guard("audio") { AudioStreamRecorder(this, dir) }
@@ -229,13 +239,31 @@ class RecorderService : Service() {
     private fun openAudio(): AudioStreamRecorder {
         val dir = checkNotNull(sessionDir)
         val audio = audioRecorder ?: AudioStreamRecorder(this, dir).also { audioRecorder = it }
+        listStream(dir, audio.streamInfo)
+        return audio
+    }
+
+    /** Adds a stream started during the ride to the session. */
+    private fun listStream(dir: File, stream: StreamInfo) = synchronized(listing) {
         val info = checkNotNull(sessionInfo)
-        if (info.streamsList.none { it.name == audio.streamInfo.name }) {
-            val listed = info.toBuilder().addStreams(audio.streamInfo).build()
+        if (info.streamsList.none { it.name == stream.name }) {
+            val listed = info.toBuilder().addStreams(stream).build()
             writeSessionInfo(dir.path, listed.toByteArray())
             sessionInfo = listed
         }
-        return audio
+    }
+
+    /** On the camera's thread. A ride has this stream only if the rider films. */
+    private fun openCameraStream(dir: File): RecordStreamRecorder {
+        val stream = cameraStream ?: RecordStreamRecorder(RideCamera.SOURCE, dir).also { cameraStream = it }
+        listStream(dir, stream.streamInfo)
+        return stream
+    }
+
+    private fun openCamera(surface: Surface, rotationDegrees: Int) {
+        val dir = checkNotNull(sessionDir)
+        val camera = camera ?: RideCamera(this, dir, _camera) { openCameraStream(dir) }.also { camera = it }
+        camera.open(surface, rotationDegrees)
     }
 
     override fun onDestroy() {
@@ -245,6 +273,10 @@ class RecorderService : Service() {
         Health.guard("audio switch") { audioSwitch.awaitTermination(5, TimeUnit.SECONDS) }
         // Each part stops on its own, so one failing still lets the rest flush and close their files.
         eventsStream = null
+        Health.guard("stop camera") { camera?.shutdown() }
+        camera = null
+        Health.guard("stop camera") { cameraStream?.stop() }
+        cameraStream = null
         zoneReceiver?.let { Health.guard("stop time zone") { unregisterReceiver(it) } }
         zoneReceiver = null
         Health.guard("stop gnss") { gnssRecorder?.stop() }
@@ -348,6 +380,31 @@ class RecorderService : Service() {
         fun setAudio(on: Boolean) {
             val service = running ?: return
             service.audioSwitch.execute { service.switchAudio(on) }
+        }
+
+        private val _camera = MutableStateFlow(CameraState())
+        val camera: StateFlow<CameraState> = _camera
+
+        /** Shows the camera on [surface], if a ride is being recorded. Like the rest here, call it on the main thread. */
+        fun openCamera(surface: Surface, rotationDegrees: Int) {
+            Health.guard(RideCamera.SOURCE) { running?.openCamera(surface, rotationDegrees) }
+        }
+
+        /** Ends the clip too, if one is being filmed. */
+        fun closeCamera() {
+            running?.camera?.close()
+        }
+
+        fun startClip() {
+            running?.camera?.startClip()
+        }
+
+        fun stopClip() {
+            running?.camera?.stopClip()
+        }
+
+        fun setExposure(exposure: ClipExposure) {
+            running?.camera?.setExposure(exposure)
         }
 
         @Volatile

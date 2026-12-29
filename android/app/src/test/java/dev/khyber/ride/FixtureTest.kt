@@ -2,7 +2,15 @@ package dev.khyber.ride
 
 import dev.khyber.ride.proto.SessionInfo
 import dev.khyber.ride.proto.StreamInfo
+import dev.khyber.ride.proto.FrameCapture
+import dev.khyber.ride.proto.Record
+import dev.khyber.ride.proto.RecordChunk
+import dev.khyber.ride.proto.StreamKind
+import dev.khyber.ride.proto.VideoClipEnd
+import dev.khyber.ride.proto.VideoClipStart
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.ride_ffi.StreamWriter
@@ -63,7 +71,49 @@ class FixtureTest {
         assertTrue(File(dir, recompressedMarker()).exists())
     }
 
+    /** A session with a video clip, written as the camera does, for `kotlin_fixture.rs` to join back together. */
+    @Test
+    fun writeClipFixture() {
+        val dir = File(File(System.getProperty("ride.fixtureDir") ?: "build/fixtures/kotlin-session").parentFile, "kotlin-session-clip")
+        dir.deleteRecursively()
+        dir.mkdirs()
+        writeSessionInfo(
+            dir.path,
+            SessionInfo.newBuilder()
+                .setFormatVersion(formatVersion().toInt())
+                .setSessionId("kotlin-clip")
+                .addStreams(StreamInfo.newBuilder().setName(RideCamera.SOURCE).setKind(StreamKind.STREAM_KIND_RECORDS))
+                .build()
+                .toByteArray(),
+        )
+        val records = mutableListOf<Record>()
+        val log = ClipLog(1) { records += Record.newBuilder().apply(it).build() }
+        val file = ClipFile(File(dir, "clip-1.h265"), onLowStorage = {}, onFailure = { throw it })
+        log.start(VideoClipStart.newBuilder().setFile("clip-1.h265").setTimestampSource(1))
+        file.append(ByteArray(CLIP_HEADER_BYTES))
+        for (i in 0 until CLIP_FRAMES) {
+            val ns = fixtureTimestamp(i)
+            log.capture(FrameCapture.newBuilder().setSensorTimestampNs(ns).setIso(i).build())
+            // The encoder is a frame behind the camera across a flush.
+            if (i == CLIP_FRAMES / 2) log.flush()
+            log.frame(ns / 1000, file.append(ByteArray(i + 1) { b -> (i + b).toByte() }), i + 1, i == 0)
+        }
+        val written = CountDownLatch(1)
+        file.finish {
+            log.end(VideoClipEnd.Reason.REASON_STOPPED, it)
+            written.countDown()
+        }
+        assertTrue(written.await(10, TimeUnit.SECONDS))
+        StreamWriter.create(dir.path, RideCamera.SOURCE).use { writer ->
+            writer.appendEncoded(RecordChunk.newBuilder().addAllRecords(records).build().toByteArray())
+            writer.finish()
+        }
+    }
+
     companion object {
+        // Keep in sync with `crates/session/tests/kotlin_fixture.rs`.
+        const val CLIP_FRAMES = 8
+        const val CLIP_HEADER_BYTES = 3
         const val CHUNKS = 3
         const val SAMPLES_PER_CHUNK = 100
 

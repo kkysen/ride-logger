@@ -1,6 +1,7 @@
 package dev.khyber.ride
 
 import android.os.SystemClock
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -120,9 +121,13 @@ internal fun RecordingScreen(
     val clock = rememberLiveClock()
     val lastTap = remember(last, clock) { last?.let { "${kindLabel(it.kind)} at ${clock.time(it.wallMs)}" } }
     var details by rememberSaveable(state.sessionId) { mutableStateOf(false) }
+    var filming by rememberSaveable(state.sessionId) { mutableStateOf(false) }
+    BackHandler(filming) { filming = false }
     RideDashboard(
         state, estimate, status, failure != null, problems.size + if (state.withoutLocation) 1 else 0, lastTap, plot,
         onSelect, onExpand, onAudio, onStop, onRides, onSettings, onTaps, { details = true }, RecorderService::addEvent,
+        onCamera = { filming = true },
+        camera = if (filming) ({ modifier -> LiveCamera({ filming = false }, modifier) }) else null,
     )
     if (details) {
         RideSheet("Details", { details = false }) {
@@ -150,6 +155,9 @@ internal fun RideDashboard(
     onTaps: () -> Unit,
     onDetails: () -> Unit,
     onMark: (dev.khyber.ride.proto.ManualEvent.Kind, String) -> Boolean,
+    onCamera: () -> Unit = {},
+    /** Shown over the plot, or in a small window over the readings too, so the marks stay in reach. */
+    camera: (@Composable (Modifier) -> Unit)? = null,
 ) {
     BoxWithConstraints(
         Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 12.dp).padding(bottom = 8.dp),
@@ -176,20 +184,26 @@ internal fun RideDashboard(
             RecordingHeader(state.startedNs, state.audio, onAudio, onStop, onRides, onSettings)
             val instrument = @Composable { modifier: Modifier ->
                 Surface(modifier, shape = MaterialTheme.shapes.large) {
-                    Column {
-                        Readings(estimate, status, failed, problems, short, onDetails)
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        BoxWithConstraints(Modifier.fillMaxSize()) {
-                            val inline = maxHeight >= 146.dp
-                            Column {
-                                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    PlotTabs(plot, {
-                                        onSelect(it)
-                                        if (!inline) onExpand()
-                                    }, Modifier.weight(1f))
-                                    RideIconButton(RideIcon.Expand, plot.expand, onExpand)
+                    BoxWithConstraints {
+                        val cameraOnly = camera != null && maxHeight < 380.dp
+                        Column {
+                            if (!cameraOnly) {
+                                Readings(estimate, status, failed, problems, short, onDetails)
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            }
+                            if (camera != null) camera(Modifier.fillMaxSize()) else BoxWithConstraints(Modifier.fillMaxSize()) {
+                                val inline = maxHeight >= 146.dp
+                                Column {
+                                    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        PlotTabs(plot, {
+                                            onSelect(it)
+                                            if (!inline) onExpand()
+                                        }, Modifier.weight(1f))
+                                        RideIconButton(RideIcon.Camera, "Film out the window", onCamera)
+                                        RideIconButton(RideIcon.Expand, plot.expand, onExpand)
+                                    }
+                                    if (inline) LivePlot(plot, compact = true)
                                 }
-                                if (inline) LivePlot(plot, compact = true)
                             }
                         }
                     }

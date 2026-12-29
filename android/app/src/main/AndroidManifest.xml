@@ -26,6 +26,10 @@
     <!-- Recordings live in shared storage so an uninstall can never delete them. -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
 
+    <!-- Asked for the first time the rider opens the camera, to film out the window. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
+
     <application
         android:hasFragileUserData="true"
         android:icon="@mipmap/ic_launcher"
