@@ -194,8 +194,9 @@ const ALONG_MPS: f64 = 3.0;
 const MISSED_STOP_WALK_WINDOWS: usize = 6;
 const MISSED_STOP_LOOKBACK_S: f64 = 60.0;
 const ALIGHT_AFTER_STOP_S: f64 = 6.0;
-/// And at least this long (s) after the last departure.
+/// And at least this long (s) after a departure, if the train stood this long (s) before it.
 const MISSED_STOP_RODE_S: f64 = 15.0;
+const MISSED_STOP_STOOD_S: f64 = 10.0;
 /// A stop the lurch detector missed, found from its doors (see [`Fusion::stops_by_doors`]): with no stop found from
 /// this long (s) before the closing to the departure, the closing heard at most this late (s) for the departure,
 /// the stop this long (s) before the opening heard (the rider's taps: 1.9 to 5.2 s), but openings are often heard early,
@@ -2933,13 +2934,7 @@ impl Fusion {
             // off itself (`20261022-181802`, 6:34 pm).
             if self.context.in_subway
                 && gait.is_some()
-                && let Some(stop) = missed_stop(
-                    &self.step_windows,
-                    &self.train_stops,
-                    &self.departures,
-                    &self.riding_fixes,
-                    t_ns,
-                )
+                && let Some(stop) = self.walked_off(t_ns)
             {
                 let station = self.station_now(stop.t_ns);
                 self.train_stops.push((stop, station, true));
@@ -2986,13 +2981,7 @@ impl Fusion {
                 train_stops::Event::Eased(at) => self.eased_ns = Some(at),
                 train_stops::Event::Departed(at) => {
                     if self.context.in_subway
-                        && let Some(stop) = missed_stop(
-                            &self.step_windows,
-                            &self.train_stops,
-                            &self.departures,
-                            &self.riding_fixes,
-                            at,
-                        )
+                        && let Some(stop) = self.walked_off(at)
                     {
                         let station = self.station_now(stop.t_ns);
                         self.train_stops.push((stop, station, true));
@@ -3527,6 +3516,34 @@ impl Fusion {
             }
             self.train_stops[i].1 = crate::track::station_along(origin, prev, named, &lines, way);
         }
+    }
+
+    /// The stop missed before the departure at `departure` (see [`missed_stop`]), but none within seconds of leaving
+    /// another: walking through the open gangway of a G just leaving Smith-9 Sts was taken for getting off
+    /// (Fri Nov 27, 6:20 pm). The braking into a stop can be taken for a departure, too, but the train rode before it
+    /// (DeKalb Av on Sat Oct 31, 9:57 pm, and Grand Army Plaza on Mon Nov 16, 2:57 pm).
+    fn walked_off(&self, departure: i64) -> Option<train_stops::Stop> {
+        let s_ns = |s: f64| (s * 1e9) as i64;
+        let stop = missed_stop(
+            &self.step_windows,
+            &self.train_stops,
+            &self.departures,
+            &self.riding_fixes,
+            departure,
+        )?;
+        let left = self.departures[..self.departures.partition_point(|&d| d <= stop.t_ns)]
+            .last()
+            .filter(|&&d| stop.t_ns - d < s_ns(MISSED_STOP_RODE_S));
+        let just_left = left.is_some_and(|&d| {
+            let before = d - s_ns(MISSED_STOP_STOOD_S);
+            let speeds = self
+                .strapdown
+                .smoothed_lately(&self.stands(before - s_ns(RECORD_MAX_DWELL_S)));
+            speeds[..speeds.partition_point(|v| v.t_ns <= before)]
+                .last()
+                .is_none_or(|v| v.speed_mps < STOOD_MPS)
+        });
+        (!just_left).then_some(stop)
     }
 
     /// Stops neither the lurch nor the doors told of, found from the phone standing still on a train that moved
@@ -5773,15 +5790,10 @@ fn missed_stop(
     // The end of a departure's pull, the phone shaking on, isn't one (as in [`stop_records`]):
     // 8 St's hid 5 St (SEPTA L, Sat Dec 26, 1:43 pm, at 2:02 pm).
     .any(|(s, ..)| !(s.moving && ends_a_pull(s, departures)));
-    // Nor one within seconds of leaving another: walking through the open gangway of a G just leaving Smith-9 Sts
-    // was taken for getting off (Fri Nov 27, 6:20 pm).
-    let just_left = departures[..departures.partition_point(|&d| d <= stop_ns)]
-        .last()
-        .is_some_and(|&d| stop_ns - d < s_ns(MISSED_STOP_RODE_S));
     let departed_between = departures[departures.partition_point(|&d| d <= stop_ns)..]
         .first()
         .is_some_and(|&d| d < departure);
-    (walked >= MISSED_STOP_WALK_WINDOWS && !found && !just_left && !departed_between).then_some(
+    (walked >= MISSED_STOP_WALK_WINDOWS && !found && !departed_between).then_some(
         train_stops::Stop {
             t_ns: stop_ns,
             score: MISSED_STOP_SCORE,
@@ -6727,8 +6739,6 @@ mod tests {
         assert!(r[0].rider_left());
         // Not when the stop was found, nor for a short walk along the train.
         assert_eq!(missed_stop(&w, &[stop(90)], &[30 * S], &[], 210 * S), None);
-        // Nor for a walk along a train just leaving.
-        assert_eq!(missed_stop(&w, &[], &[85 * S], &[], 210 * S), None);
         // Nor walking into the station to board: no ride before the walk, or a stop after the last departure.
         assert_eq!(missed_stop(&w, &[], &[], &[], 210 * S), None);
         // Unless GNSS had it riding a minute before at most.
