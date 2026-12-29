@@ -1,6 +1,6 @@
 # Item 81: Speed jumps where one estimate takes over from another
 
-**State:** partly done (`b039e92`, not on the phone). Being looked into (2026-12-29).
+**State:** partly done (`af323b1`, not on the phone). Being looked into (2026-12-29).
 
 ## The problem
 
@@ -17,7 +17,7 @@ It's likely where `overlay_strapped` starts or stops being used, not checked.
 
 ## What's been done
 
-The first was the other estimate drifting to 110 mph on foot; `b039e92` fixes it.
+The first was the other estimate drifting to 110 mph on foot; `af323b1` fixes it.
 Amtrak's only happens without the map's railroads (item 65).
 
 ## What's left

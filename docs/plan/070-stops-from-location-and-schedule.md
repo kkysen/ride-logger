@@ -19,7 +19,7 @@ Both are evidence to weigh, not stops by themselves: trains run late, skip stops
 - **Location:** when the last good fix was close and recent, carry it along the track by the speed underground,
   and count a stop where the train slows at a mapped station, with or without GNSS.
   First case: Philadelphia 30 St on Amtrak (Thu Dec 24, tapped 3:06:16 pm), missed with no GNSS inside the station.
-  Found since (`a42d374`), but from standing nearly still at the station Android's location names, not from the track.
+  Found since (`162daf3`), but from standing nearly still at the station Android's location names, not from the track.
 - **Live schedule:** the trip's expected times say which stations it stops at and about when,
   so a weak sign of a stop there and then counts more,
   and one between stations, or where the train runs through, counts less.

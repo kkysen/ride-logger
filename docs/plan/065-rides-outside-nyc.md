@@ -61,7 +61,7 @@ SEPTA's stations are named from OpenStreetMap, without its GTFS.
 - Stops (before the fix): Newark found, but not Trenton (tapped 2:26:37 pm) or Philadelphia (3:06:16 pm),
   with GNSS at 0 at Trenton, and 10 of 11 listed stops false (9 at 64 to 123 mph, 1 at 28).
   A stop should never be listed while fresh GNSS shows the train moving that fast.
-  `a42d374` (not on the phone) lists 3 stops, at Newark, Trenton, and Philadelphia 30 St, none false.
+  `162daf3` (not on the phone) lists 3 stops, at Newark, Trenton, and Philadelphia 30 St, none false.
   Philadelphia's is 12 s before the tap, with the phone nearly still and no GNSS; getting off is 2 s before its tap.
 - The SEPTA L's limit is 55 mph (a SEPTA instructor, in the Inquirer, 2024-01-11),
   the same as NYC's cap by chance; this ride's smoothed speed tops out at 41 mph.

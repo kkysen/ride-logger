@@ -1,6 +1,6 @@
 # Item 84: Average speed and times
 
-**State:** built, not committed.
+**State:** done (`887f90b`), not on the phone yet.
 
 ## What the rider asked (2026-12-29)
 
@@ -16,5 +16,12 @@
 
 ## Results
 
-Against the taps on 75 rides, getting off is a median 0 s off, and boarding 2.5 s before.
-Rides started on a platform with no steps count that wait as standing still.
+On 75 rides with taps, comparing each tap with the nearest time found:
+
+| Tap | Within 40 s | Median | Within 10 s |
+|---|---|---|---|
+| "Alighted" | 86 | 0 s | 70 |
+| "Boarded" | 58 | 2 s before | 36 |
+
+Another 82 taps have no time within 40 s, many of them on rides started aboard.
+Boarding with no steps felt counts from 30 s before the train left, or from the last walk if that's later.

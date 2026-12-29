@@ -1,6 +1,6 @@
 # Item 82: Short videos out the window, to calibrate the speed underground
 
-**State:** not started.
+**State:** being built (2026-12-29).
 
 ## What the rider asked (2026-12-29)
 

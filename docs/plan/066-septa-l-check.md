@@ -12,7 +12,7 @@ This was the first ride outside NYC to check item 64 on (Sat Dec 26, 1:43 pm).
 - Stops: at first 7 of 8 tapped were found, all within 3 s, not 5 St (2:02:54 pm, the last),
   with 2 false ones at 17 and 32 mph. The stations came from the order of taps and "skipped 11 St".
   Once stations were named (item 65), 8 stops were listed, one false.
-  `88b0997` and `ebd20ec` find all 8 with no false one; 5 St and getting off there are 4 s before the taps.
+  `88b0997` and `4bcf80f` find all 8 with no false one; 5 St and getting off there are 4 s before the taps.
 - Doors: of 8 openings, none was heard. Of the 2 door cycles listed, one is before boarding,
   and one is 0:55 long while riding. The chimes are learned from NYC's trains.
 

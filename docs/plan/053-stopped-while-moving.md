@@ -1,6 +1,6 @@
 # Item 53: "Stopped" while moving, and GNSS ignored
 
-**State:** unclear. It no longer happens in replay, but why it happened isn't known.
+**State:** closed. Replaying these rides no longer shows it, though why it happened isn't known.
 
 ## The reports
 

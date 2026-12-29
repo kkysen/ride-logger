@@ -1,6 +1,6 @@
 # Item 71: Check that listing fewer stops isn't a regression
 
-**State:** partly done. The fixes are on the phone (`dd4862e`, `eac098d`); four bus dwells aren't settled.
+**State:** done, on the phone (`dd4862e`, `eac098d`). Four bus dwells were never settled, and don't affect trains.
 
 ## What the rider asked (2026-12-28)
 

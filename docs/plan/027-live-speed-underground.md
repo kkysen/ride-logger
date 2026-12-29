@@ -1,6 +1,6 @@
 # Item 27: The live speed underground
 
-**State:** partly done, not on the phone when written.
+**State:** closed. Item 64 replaced the live estimator, and has what's left of the live speed underground.
 The rider asked: "just fix the live speed" (2026-11-08).
 
 Item 64 later replaced the live estimator without GNSS,
