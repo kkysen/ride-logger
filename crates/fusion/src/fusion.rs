@@ -4013,7 +4013,9 @@ impl Fusion {
     fn on_train_stop(&mut self, t_ns: i64, mut stop: train_stops::Stop) {
         let in_subway = self.context.in_subway;
         let after = |s: f64| stop.t_ns + (s * 1e9) as i64;
-        stop.moving = in_subway
+        // Or at the lurch: the subway detector dropped out while one leaving 15 St was being decided,
+        // so its shaking on wasn't looked at, and it was listed as 13 St (SEPTA L, Sat Dec 26, 1:43 pm).
+        stop.moving = (in_subway || self.in_subway_at(stop.t_ns))
             && self
                 .strapdown
                 .stillest(after(LURCH_STILL_S.0), after(LURCH_STILL_S.1))
